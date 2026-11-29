@@ -178,7 +178,8 @@ export default function Sidebar({
               </div>
               <div className="status-broker">IBKR connected</div>
               <div className="status-account">
-                {tradingMode === 'live' ? 'Live account' : 'Paper account'} · {username || 'DU782901'}
+                {tradingMode === 'live' ? 'Live account' : 'Paper account'}
+                {username ? ` (${username})` : ''}
               </div>
               <button
                 onClick={onLogout}
@@ -275,7 +276,8 @@ export default function Sidebar({
               </div>
               <div className="status-broker">IBKR connected</div>
               <div className="status-account">
-                {tradingMode === 'live' ? 'Live account' : 'Paper account'} · {username || 'DU782901'}
+                {tradingMode === 'live' ? 'Live account' : 'Paper account'}
+                {username ? ` (${username})` : ''}
               </div>
               <button
                 onClick={onLogout}

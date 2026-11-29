@@ -92,7 +92,6 @@ export default function Home() {
           </button>
           <span className="mobile-app-title">Automated Trader</span>
           <div className={tradingMode === 'live' ? 'badge-live' : 'badge-paper'}>
-            <span className="status-dot-green" style={{ background: tradingMode === 'live' ? '#ef4444' : '#10b981' }} />
             <span>{tradingMode === 'live' ? 'Live' : 'Paper'}</span>
           </div>
         </header>
@@ -107,7 +106,6 @@ export default function Home() {
             </div>
             <div className="top-bar-badges">
               <div className={tradingMode === 'live' ? 'badge-live' : 'badge-paper'}>
-                <span className="status-dot-green" style={{ background: tradingMode === 'live' ? '#ef4444' : '#10b981' }} />
                 <span>{tradingMode === 'live' ? 'Live trading' : 'Paper trading'}</span>
               </div>
               <div className="badge-currency-toggle">

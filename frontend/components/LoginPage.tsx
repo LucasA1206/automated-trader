@@ -27,98 +27,74 @@ export default function LoginPage() {
   }
 
   return (
-    <div style={{
-      minHeight: '100vh',
-      background: 'var(--bg-primary)',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      padding: 24,
-      position: 'relative',
-      overflow: 'hidden',
-    }}>
-
-      {/* Background glow accents */}
-      <div style={{
-        position: 'absolute',
-        top: '20%',
-        left: '50%',
-        transform: 'translate(-50%, -50%)',
-        width: 600,
-        height: 600,
-        background: 'radial-gradient(circle, rgba(59,130,246,0.08) 0%, transparent 70%)',
-        pointerEvents: 'none',
-      }} />
-      <div style={{
-        position: 'absolute',
-        bottom: '10%',
-        right: '15%',
-        width: 400,
-        height: 400,
-        background: 'radial-gradient(circle, rgba(99,102,241,0.06) 0%, transparent 70%)',
-        pointerEvents: 'none',
-      }} />
-
-      {/* Card */}
-      <div style={{
-        width: '100%',
-        maxWidth: 420,
-        background: 'var(--bg-card)',
-        border: '1px solid var(--border-bright)',
-        borderRadius: 20,
-        padding: '40px 36px',
-        boxShadow: '0 32px 80px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.04) inset',
-        position: 'relative',
-        zIndex: 1,
-      }}>
-
-        {/* Logo */}
-        <div style={{ textAlign: 'center', marginBottom: 32 }}>
-          <div style={{
-            width: 56,
-            height: 56,
-            background: 'linear-gradient(135deg, #3b82f6, #6366f1)',
-            borderRadius: 16,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: 26,
-            margin: '0 auto 16px',
-            boxShadow: '0 0 32px rgba(59,130,246,0.4)',
-          }}>
-            ⚡
+    <main
+      style={{
+        minHeight: '100dvh',
+        background: 'var(--spruce-dark)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '24px',
+      }}
+    >
+      <section
+        aria-label="Sign in"
+        style={{
+          width: '100%',
+          maxWidth: 420,
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border)',
+          borderRadius: 16,
+          padding: '36px 32px',
+          boxShadow: '0 24px 48px rgba(9, 26, 24, 0.35)',
+        }}
+      >
+        <div style={{ textAlign: 'center', marginBottom: 28 }}>
+          <div
+            aria-hidden="true"
+            style={{
+              width: 48,
+              height: 48,
+              background: 'var(--spruce-dark)',
+              color: 'var(--emerald-light)',
+              borderRadius: 12,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: 14,
+            }}
+          >
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
+              <polyline points="16 7 22 7 22 13" />
+            </svg>
           </div>
-          <h1 style={{
-            fontSize: 22,
-            fontWeight: 800,
-            letterSpacing: '-0.5px',
-            color: 'var(--text-primary)',
-            marginBottom: 6,
-          }}>
+          <h1
+            style={{
+              fontSize: 22,
+              fontWeight: 700,
+              letterSpacing: '-0.02em',
+              color: 'var(--text-main)',
+              marginBottom: 6,
+            }}
+          >
             Blitz Trader
           </h1>
-          <p style={{
-            fontSize: 13,
-            color: 'var(--text-muted)',
-            lineHeight: 1.5,
-          }}>
+          <p style={{ fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
             Sign in with your IBKR credentials
           </p>
         </div>
 
-        {/* Form */}
         <form onSubmit={handleSubmit} noValidate>
-          {/* Username */}
           <div style={{ marginBottom: 16 }}>
             <label
               htmlFor="login-username"
               style={{
                 display: 'block',
-                fontSize: 12,
+                fontSize: 12.5,
                 fontWeight: 600,
-                color: 'var(--text-secondary)',
-                marginBottom: 7,
-                letterSpacing: '0.3px',
+                color: 'var(--text-main)',
+                marginBottom: 6,
               }}
             >
               IBKR Username
@@ -133,38 +109,26 @@ export default function LoginPage() {
               placeholder="Enter your IBKR username"
               style={{
                 width: '100%',
-                background: 'rgba(255,255,255,0.04)',
-                border: `1px solid ${error ? 'rgba(239,68,68,0.4)' : 'var(--border-bright)'}`,
+                background: 'var(--bg-card-subtle)',
+                border: `1px solid ${error ? 'var(--red-primary)' : 'var(--border-strong)'}`,
                 borderRadius: 10,
-                padding: '12px 14px',
+                padding: '11px 13px',
                 fontSize: 14,
-                color: 'var(--text-primary)',
-                outline: 'none',
-                transition: 'border-color 0.15s, box-shadow 0.15s',
+                color: 'var(--text-main)',
                 fontFamily: 'inherit',
-              }}
-              onFocus={e => {
-                e.target.style.borderColor = 'rgba(59,130,246,0.6)';
-                e.target.style.boxShadow = '0 0 0 3px rgba(59,130,246,0.12)';
-              }}
-              onBlur={e => {
-                e.target.style.borderColor = error ? 'rgba(239,68,68,0.4)' : 'rgba(255,255,255,0.15)';
-                e.target.style.boxShadow = 'none';
               }}
             />
           </div>
 
-          {/* Password */}
-          <div style={{ marginBottom: 24 }}>
+          <div style={{ marginBottom: 22 }}>
             <label
               htmlFor="login-password"
               style={{
                 display: 'block',
-                fontSize: 12,
+                fontSize: 12.5,
                 fontWeight: 600,
-                color: 'var(--text-secondary)',
-                marginBottom: 7,
-                letterSpacing: '0.3px',
+                color: 'var(--text-main)',
+                marginBottom: 6,
               }}
             >
               IBKR Password
@@ -179,112 +143,108 @@ export default function LoginPage() {
                 placeholder="Enter your IBKR password"
                 style={{
                   width: '100%',
-                  background: 'rgba(255,255,255,0.04)',
-                  border: `1px solid ${error ? 'rgba(239,68,68,0.4)' : 'var(--border-bright)'}`,
+                  background: 'var(--bg-card-subtle)',
+                  border: `1px solid ${error ? 'var(--red-primary)' : 'var(--border-strong)'}`,
                   borderRadius: 10,
-                  padding: '12px 44px 12px 14px',
+                  padding: '11px 42px 11px 13px',
                   fontSize: 14,
-                  color: 'var(--text-primary)',
-                  outline: 'none',
-                  transition: 'border-color 0.15s, box-shadow 0.15s',
+                  color: 'var(--text-main)',
                   fontFamily: 'inherit',
-                }}
-                onFocus={e => {
-                  e.target.style.borderColor = 'rgba(59,130,246,0.6)';
-                  e.target.style.boxShadow = '0 0 0 3px rgba(59,130,246,0.12)';
-                }}
-                onBlur={e => {
-                  e.target.style.borderColor = error ? 'rgba(239,68,68,0.4)' : 'rgba(255,255,255,0.15)';
-                  e.target.style.boxShadow = 'none';
                 }}
               />
               <button
                 type="button"
                 id="btn-toggle-password"
                 onClick={() => setShowPassword((p) => !p)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                title={showPassword ? 'Hide password' : 'Show password'}
                 style={{
                   position: 'absolute',
-                  right: 12,
+                  right: 10,
                   top: '50%',
                   transform: 'translateY(-50%)',
                   background: 'none',
                   border: 'none',
                   cursor: 'pointer',
-                  color: 'var(--text-muted)',
-                  fontSize: 16,
-                  padding: 4,
+                  color: 'var(--text-secondary)',
+                  padding: 6,
                   display: 'flex',
                   alignItems: 'center',
+                  borderRadius: 6,
                 }}
-                title={showPassword ? 'Hide password' : 'Show password'}
               >
-                {showPassword ? '🙈' : '👁️'}
+                {showPassword ? (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                    <line x1="1" y1="1" x2="23" y2="23" />
+                  </svg>
+                ) : (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                )}
               </button>
             </div>
           </div>
 
-          {/* Error */}
           {error && (
-            <div style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: 10,
-              background: 'rgba(239,68,68,0.08)',
-              border: '1px solid rgba(239,68,68,0.2)',
-              borderRadius: 10,
-              padding: '11px 14px',
-              marginBottom: 20,
-            }}>
-              <span style={{ fontSize: 14, flexShrink: 0 }}>🔴</span>
-              <span style={{ fontSize: 13, color: 'var(--accent-red)', lineHeight: 1.5 }}>{error}</span>
+            <div
+              role="alert"
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                background: 'var(--red-badge-bg)',
+                border: '1px solid var(--red-badge-border)',
+                borderRadius: 10,
+                padding: '10px 12px',
+                marginBottom: 18,
+              }}
+            >
+              <span style={{ fontSize: 13, color: 'var(--red-badge-text)', lineHeight: 1.5 }}>{error}</span>
             </div>
           )}
 
-          {/* Submit */}
           <button
             id="btn-login"
             type="submit"
             disabled={loading}
-            className="btn btn-primary"
-            style={{ width: '100%', justifyContent: 'center', padding: '13px 0', fontSize: 14 }}
+            style={{
+              width: '100%',
+              justifyContent: 'center',
+              padding: '12px 16px',
+              fontSize: 14,
+              fontWeight: 600,
+              borderRadius: 10,
+              border: 'none',
+              background: 'var(--emerald-primary)',
+              color: 'var(--color-accent-ink)',
+              cursor: loading ? 'not-allowed' : 'pointer',
+              opacity: loading ? 0.75 : 1,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+            }}
           >
-            {loading ? (
-              <>
-                <span style={{
-                  display: 'inline-block',
-                  width: 14,
-                  height: 14,
-                  border: '2px solid rgba(255,255,255,0.3)',
-                  borderTopColor: 'white',
-                  borderRadius: '50%',
-                  animation: 'spin 0.7s linear infinite',
-                }} />
-                Signing in…
-              </>
-            ) : (
-              'Sign In →'
-            )}
+            {loading ? 'Signing in...' : 'Sign In'}
           </button>
         </form>
 
-        {/* Footer note */}
-        <p style={{
-          textAlign: 'center',
-          marginTop: 24,
-          fontSize: 11.5,
-          color: 'var(--text-muted)',
-          lineHeight: 1.6,
-        }}>
+        <p
+          style={{
+            textAlign: 'center',
+            marginTop: 22,
+            fontSize: 12,
+            color: 'var(--text-secondary)',
+            lineHeight: 1.55,
+          }}
+        >
           Use the same credentials as your IBKR / TWS account.
           <br />Account creation is not available.
         </p>
-      </div>
-
-      <style>{`
-        @keyframes spin {
-          to { transform: rotate(360deg); }
-        }
-      `}</style>
-    </div>
+      </section>
+    </main>
   );
 }
