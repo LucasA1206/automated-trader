@@ -12,7 +12,9 @@ import AIAnalysisTab from '@/components/AIAnalysisTab';
 import DataHealthTab from '@/components/DataHealthTab';
 import WeeklyReportsTab from '@/components/WeeklyReportsTab';
 
-export type Tab = 'portfolio' | 'trades' | 'ai-analysis' | 'monitoring' | 'reports' | 'logs' | 'settings';
+import { Tab, TradingMode } from '@/lib/types';
+
+export type { Tab };
 
 const tabTitles: Record<Tab, string> = {
   portfolio: 'Portfolio',

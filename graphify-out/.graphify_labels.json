@@ -1,9 +1,7 @@
 {
   "1": "Next.js Dashboard Views",
-  "2": "Multi-Factor Scoring Engine",
   "6": "Batch OHLCV Downloader & Cache",
   "8": "Docker Infrastructure & Compose",
-  "10": "Job Execution & System Logging",
   "11": "Trade Exits & Earnings Defense",
   "14": "Market Breadth & Sector Leadership",
   "15": "FastAPI Routing & FX Conversion",
@@ -19,7 +17,6 @@
   "41": "Candidate Ranking & Tiebreaking",
   "43": "HTTP Resiliency & Retries",
   "44": "Next.js Environment Declarations",
-  "45": "Vercel Routing & Edge Proxy",
   "46": "Strategy Package Metadata",
   "47": "Railway & Gateway Deployment Docs",
   "49": "Live Trading Checklist & Killswitch",

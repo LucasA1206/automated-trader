@@ -288,7 +288,7 @@ def _fetch_ticker_universe() -> list[str]:
         "AXON", "KTOS", "RKLB", "TMUS",
     ]
 
-    _SPECIAL_SUFFIX = set("WRUPQZ")
+    from strategy.universe_filter import is_special_symbol
 
     def _fetch_screener() -> list[str]:
         import requests
@@ -314,17 +314,8 @@ def _fetch_ticker_universe() -> list[str]:
                     continue
                     
                 symbol = row['symbol'].strip().upper()
-                if not symbol or any(c in symbol for c in (".", "+", "-", "^", "=", "/")):
-                    continue
-                if symbol.startswith("$") or " " in symbol:
-                    continue
-                if len(symbol) > 4 and symbol[-1] in _SPECIAL_SUFFIX and len(symbol[:-1]) >= 4:
+                if is_special_symbol(symbol):
                     filtered_special += 1
-                    continue
-                if len(symbol) == 5 and symbol[-1] in ("P", "R"):
-                    filtered_special += 1
-                    continue
-                if symbol.lower().endswith("test"):
                     continue
                     
                 # ── Pre-filter 1: price ≥ $3 ────────────────────────────────────────
@@ -915,6 +906,49 @@ def ensure_pending_candidates_loaded(db):
                     logger.error(f"[EntryMonitor] Error restoring candidates from DB: {exc}")
 
 
+def _check_entry_safety_gates(db) -> tuple[bool, str]:
+    """Shared safety gate check for both scheduled and manual entry monitors."""
+    from strategy.alerting import is_dq_critical_paused
+    dq_paused, dq_reason = is_dq_critical_paused(db)
+    if dq_paused:
+        return False, f"New entries paused due to critical data-quality alert: {dq_reason}"
+
+    from strategy.derisk_engine import get_derisk_state
+    derisk_state = get_derisk_state(db)
+    if int(derisk_state.get("level", 0)) >= 2:
+        return False, f"New entries halted by de-risk Level {derisk_state.get('level')} ({derisk_state.get('reason')})"
+    return True, ""
+
+
+def _evaluate_intraday_spy_gate(db, client, cfg: dict, candidates: list[dict]) -> bool:
+    """Evaluate SPY intraday confirmation gate and record shadow decisions if applicable."""
+    from strategy.market_state import check_spy_intraday_confirmation
+    spy_confirm = check_spy_intraday_confirmation(
+        ib_client=client,
+        mode=cfg.get("gate_intraday_confirmation", "shadow"),
+    )
+    log_event(db, "scan", f"⚡ SPY Intraday Confirmation: {spy_confirm['details']}")
+
+    if cfg.get("gate_intraday_confirmation") == "shadow" and spy_confirm.get("would_block"):
+        try:
+            from strategy.shadow_tracker import record_shadow_decision
+            for c in candidates[:5]:
+                record_shadow_decision(
+                    db=db, ticker=c["ticker"], gate_name="intraday_confirm", mode="shadow",
+                    would_have_blocked=True, hypothetical_action="block",
+                    entry_price=c.get("price"), atr_abs=c.get("atr_abs"),
+                    market_state={"spy_confirm": spy_confirm},
+                    details=spy_confirm.get("details"),
+                )
+        except Exception as sh_exc:
+            logger.error("[EntryMonitor] Shadow tracking error: %s", sh_exc)
+
+    if not spy_confirm["confirmed"]:
+        log_event(db, "scan", "🛑 Intraday confirmation gate active (enforce) — halting entries this cycle.", "WARNING")
+        return False
+    return True
+
+
 def job_entry_monitor():
     """
     Checks pending candidates for intraday entry confirmation.
@@ -934,16 +968,9 @@ def job_entry_monitor():
         if not is_market_open():
             return
 
-        from strategy.alerting import is_dq_critical_paused
-        dq_paused, dq_reason = is_dq_critical_paused(db)
-        if dq_paused:
-            logger.warning("[EntryMonitor] New entries paused due to critical data-quality alert: %s", dq_reason)
-            return
-
-        from strategy.derisk_engine import get_derisk_state
-        derisk_state = get_derisk_state(db)
-        if int(derisk_state.get("level", 0)) >= 2:
-            logger.warning("[EntryMonitor] New entries halted by de-risk Level %d (%s)", derisk_state.get("level"), derisk_state.get("reason"))
+        gates_ok, gate_msg = _check_entry_safety_gates(db)
+        if not gates_ok:
+            logger.warning("[EntryMonitor] %s", gate_msg)
             return
 
         ensure_pending_candidates_loaded(db)
@@ -987,36 +1014,19 @@ def job_entry_monitor():
 
         from strategy.risk_engine import get_risk_engine
         from strategy.entry_engine import prepare_entry_order
-        from strategy.market_state import check_spy_intraday_confirmation
         from strategy.config import get_system_config
         risk_engine = get_risk_engine()
         cfg = get_system_config(db)
 
-        # SPY Intraday Confirmation Gate (Phase 3)
-        spy_confirm = check_spy_intraday_confirmation(
-            ib_client=client,
-            mode=cfg.get("gate_intraday_confirmation", "shadow"),
-        )
-        log_event(db, "scan", f"⚡ SPY Intraday Confirmation: {spy_confirm['details']}")
-
-        if cfg.get("gate_intraday_confirmation") == "shadow" and spy_confirm.get("would_block"):
-            try:
-                from strategy.shadow_tracker import record_shadow_decision
-                for c in candidates[:5]:
-                    record_shadow_decision(
-                        db=db, ticker=c["ticker"], gate_name="intraday_confirm", mode="shadow",
-                        would_have_blocked=True, hypothetical_action="block",
-                        entry_price=c.get("price"), atr_abs=c.get("atr_abs"),
-                        market_state={"spy_confirm": spy_confirm},
-                        details=spy_confirm.get("details"),
-                    )
-            except Exception as sh_exc:
-                logger.error("[EntryMonitor] Shadow tracking error: %s", sh_exc)
-
-        if not spy_confirm["confirmed"]:
-            log_event(db, "scan", f"🛑 Intraday confirmation gate active (enforce) — halting entries this cycle.", "WARNING")
+        if not _evaluate_intraday_spy_gate(db, client, cfg, candidates):
             client.disconnect()
-            return
+            return {
+                "success": False,
+                "message": "Intraday confirmation gate active (enforce) — halting entries this cycle.",
+                "evaluated": len(candidates),
+                "placed": 0,
+                "candidates": [],
+            }
 
         placed_this_cycle = 0
 
@@ -1708,6 +1718,17 @@ def job_manual_entry_monitor(force: bool = False) -> dict:
     db = SessionLocal()
     results = []
     try:
+        gates_ok, gate_msg = _check_entry_safety_gates(db)
+        if not gates_ok:
+            log_event(db, "ibkr", f"Manual entry round blocked: {gate_msg}", "WARNING")
+            return {
+                "success": False,
+                "message": gate_msg,
+                "evaluated": 0,
+                "placed": 0,
+                "candidates": [],
+            }
+
         ensure_pending_candidates_loaded(db)
 
         with _pending_candidates_lock:
@@ -1755,36 +1776,19 @@ def job_manual_entry_monitor(force: bool = False) -> dict:
 
         from strategy.risk_engine import get_risk_engine
         from strategy.entry_engine import prepare_entry_order
-        from strategy.market_state import check_spy_intraday_confirmation
         from strategy.config import get_system_config
         risk_engine = get_risk_engine()
         cfg = get_system_config(db)
 
-        # SPY Intraday Confirmation Gate (Phase 3)
-        spy_confirm = check_spy_intraday_confirmation(
-            ib_client=client,
-            mode=cfg.get("gate_intraday_confirmation", "shadow"),
-        )
-        log_event(db, "scan", f"⚡ SPY Intraday Confirmation: {spy_confirm['details']}")
-
-        if cfg.get("gate_intraday_confirmation") == "shadow" and spy_confirm.get("would_block"):
-            try:
-                from strategy.shadow_tracker import record_shadow_decision
-                for c in candidates[:5]:
-                    record_shadow_decision(
-                        db=db, ticker=c["ticker"], gate_name="intraday_confirm", mode="shadow",
-                        would_have_blocked=True, hypothetical_action="block",
-                        entry_price=c.get("price"), atr_abs=c.get("atr_abs"),
-                        market_state={"spy_confirm": spy_confirm},
-                        details=spy_confirm.get("details"),
-                    )
-            except Exception as sh_exc:
-                logger.error("[EntryMonitor] Shadow tracking error: %s", sh_exc)
-
-        if not spy_confirm["confirmed"]:
-            log_event(db, "scan", f"🛑 Intraday confirmation gate active (enforce) — halting entries this cycle.", "WARNING")
+        if not _evaluate_intraday_spy_gate(db, client, cfg, candidates):
             client.disconnect()
-            return
+            return {
+                "success": False,
+                "message": "Intraday confirmation gate active (enforce) — halting entries this cycle.",
+                "evaluated": len(candidates),
+                "placed": 0,
+                "candidates": [],
+            }
 
         placed_this_cycle = 0
 

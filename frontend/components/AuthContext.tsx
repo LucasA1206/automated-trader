@@ -38,6 +38,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ username: user, password: pass }),
       });
       if (!res.ok) {
@@ -56,6 +57,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USERNAME_KEY);
     setToken(null);
@@ -66,7 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (url: string, init: RequestInit = {}): Promise<Response> => {
       const headers = new Headers(init.headers ?? {});
       if (token) headers.set('Authorization', `Bearer ${token}`);
-      return fetch(url, { ...init, headers });
+      return fetch(url, { credentials: 'include', ...init, headers });
     },
     [token],
   );

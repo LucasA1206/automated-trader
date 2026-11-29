@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "plus jakarta sans",
+        "createdAt": "2026-11-29T14:53:12.219Z",
+        "reason": "user confirmed keeping existing theme in Q4"
+      }
+    ]
+  }
+}

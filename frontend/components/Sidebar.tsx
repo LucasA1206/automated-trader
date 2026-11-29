@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Tab } from '@/app/page';
+import { Tab, TradingMode } from '@/lib/types';
 
 interface Props {
   activeTab: Tab;

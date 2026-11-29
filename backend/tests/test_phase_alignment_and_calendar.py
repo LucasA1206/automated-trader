@@ -11,6 +11,8 @@ from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.modules.setdefault("ib_insync", MagicMock())
+sys.modules.setdefault("yfinance", MagicMock())
+sys.modules.setdefault("finnhub", MagicMock())
 sys.modules.setdefault("google", MagicMock())
 sys.modules.setdefault("google.generativeai", MagicMock())
 
@@ -28,7 +30,7 @@ from strategy.data_quality import (
     repair_missing_stops,
 )
 from strategy.data_providers import ProviderChain, MarketDataProvider
-from ai_analyst import _parse_nasdaqtrader_file
+from strategy.universe_filter import _parse_nasdaqtrader_file
 from trader import IBKRClient
 
 

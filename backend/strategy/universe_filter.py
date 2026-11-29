@@ -43,6 +43,58 @@ from strategy.data_layer import (
 
 logger = logging.getLogger(__name__)
 
+# Symbols with these single-char suffixes are warrants, rights, preferred shares, baby bonds/notes (L) etc.
+_SPECIAL_SUFFIX_CHARS = set("WRUPQZL")
+
+
+def is_special_symbol(symbol: str) -> bool:
+    """Return True if ticker is a warrant, right, preferred, baby bond/note, or test symbol."""
+    if not symbol or any(c in symbol for c in (".", "+", "-", "^", "=", "/")):
+        return True
+    if symbol.startswith("$") or " " in symbol:
+        return True
+    if len(symbol) > 4 and symbol[-1] in _SPECIAL_SUFFIX_CHARS and len(symbol[:-1]) >= 4:
+        return True
+    if symbol.lower().endswith("test"):
+        return True
+    return False
+
+
+def _parse_nasdaqtrader_file(text: str, source_label: str) -> list[str]:
+    """Parse a nasdaqtrader.com pipe-delimited symbol directory file into common-stock tickers."""
+    lines = text.strip().splitlines()
+    if not lines:
+        return []
+
+    tickers: list[str] = []
+    raw_count = skipped_etf = skipped_special = 0
+
+    for line in lines[1:]:
+        if line.startswith("File Creation Time"):
+            continue
+        parts = line.split("|")
+        if len(parts) < 2:
+            continue
+        symbol = parts[0].strip().upper()
+        if not symbol:
+            continue
+
+        raw_count += 1
+        etf_flag = parts[6].strip().upper() if len(parts) > 6 else ""
+        if etf_flag == "Y":
+            skipped_etf += 1
+            continue
+        if is_special_symbol(symbol):
+            skipped_special += 1
+            continue
+        tickers.append(symbol)
+
+    logger.info(
+        "[%s] Parsed %d rows → kept %d (skipped: %d ETFs, %d special)",
+        source_label, raw_count, len(tickers), skipped_etf, skipped_special,
+    )
+    return tickers
+
 # Hard-coded filter thresholds (relaxed per user request to improve yield).
 MIN_PRICE = 3.0                         # $3 floor (relaxed from $5)
 MIN_AVG_DOLLAR_VOL_20D = 3_000_000.0   # $3M/day (relaxed from $10M)

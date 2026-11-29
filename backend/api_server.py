@@ -715,8 +715,8 @@ def get_pending_candidates(db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/entry-monitor", dependencies=[Depends(require_auth)])
-@app.post("/api/candidates/retry-buy", dependencies=[Depends(require_auth)])
+@app.post("/api/entry-monitor", dependencies=[Depends(require_admin)])
+@app.post("/api/candidates/retry-buy", dependencies=[Depends(require_admin)])
 def trigger_entry_monitor(force: bool = Query(False)):
     """
     Manually triggers an entry monitor cycle for all pending/staged candidates.
@@ -861,14 +861,14 @@ def get_scan_status():
     from jobs import _scan_running
     return {"running": _scan_running}
 
-@app.post("/api/scan/stop", dependencies=[Depends(require_auth)])
+@app.post("/api/scan/stop", dependencies=[Depends(require_admin)])
 def stop_scan():
     from jobs import _scan_cancel_event
     _scan_cancel_event.set()
     return {"status": "stopping", "message": "Scan cancellation requested."}
 
 
-@app.post("/api/sell-all", dependencies=[Depends(require_auth)])
+@app.post("/api/sell-all", dependencies=[Depends(require_admin)])
 def trigger_sell(background_tasks: BackgroundTasks):
     """Manually trigger the exit monitor immediately (checks all exit conditions)."""
     from jobs import job_exit_monitor
@@ -877,93 +877,16 @@ def trigger_sell(background_tasks: BackgroundTasks):
 
 
 
-@app.post("/api/sell-all-ibkr", dependencies=[Depends(require_auth)])
+@app.post("/api/sell-all-ibkr", dependencies=[Depends(require_admin)])
 def sell_all_ibkr(db: Session = Depends(get_db)):
     """
     Immediately sells ALL open positions in the IBKR account (synchronous).
     P&L calculation correctly includes realised_partial_pnl for sold_half trades.
     """
+    from services.broker_actions import liquidate_all_positions
     trading_mode = get_setting(db, "trading_mode", "paper")
     try:
-        client = IBKRClient(trading_mode=trading_mode)
-        connected = client.connect(retries=2, delay=3)
-        if not connected:
-            raise HTTPException(status_code=503, detail="Could not connect to IB Gateway")
-
-        positions = client.get_positions()
-        if not positions:
-            client.disconnect()
-            return {"status": "ok", "message": "No open positions to sell.", "results": []}
-
-        results = []
-        for pos in positions:
-            ticker = pos["ticker"]
-            live_shares = pos["shares"]
-
-            # Skip zero positions — nothing to do.
-            if live_shares == 0:
-                logger.warning(
-                    "[SELL-ALL] Skipping %s — zero share count.", ticker)
-                results.append({
-                    "success": False, "ticker": ticker,
-                    "error": "Skipped: zero share count"
-                })
-                continue
-
-            action = "BUY-TO-COVER" if live_shares < 0 else "SELL"
-            logger.info(f"[SELL-ALL] Placing {action} order for {abs(live_shares)} shares of {ticker}...")
-            # place_sell_order handles negative shares (short positions) transparently
-            result = client.place_sell_order(ticker, live_shares)
-            results.append(result)
-
-            if result.get("success"):
-                sell_price = result["price"]
-                # Match on open OR sold_half trades
-                trade = (
-                    db.query(Trade)
-                    .filter(
-                        Trade.ticker == ticker,
-                        Trade.status.in_(["open", "sold_half"]),
-                        Trade.mode == trading_mode,
-                    )
-                    .order_by(Trade.buy_time.desc())
-                    .first()
-                )
-                if trade:
-                    buy_price = trade.buy_price or 0.0
-                    partial_already_realised = trade.realised_partial_pnl or 0.0
-
-                    # Correct P&L: use live shares (actual remaining), add banked partials
-                    remaining_pnl = (sell_price - buy_price) * live_shares
-                    total_pnl = remaining_pnl + partial_already_realised
-
-                    original_cost = buy_price * trade.shares if trade.shares else 1
-                    pnl_pct = (total_pnl / original_cost * 100) if original_cost else 0.0
-
-                    trade.sell_price = sell_price
-                    trade.sell_time = datetime.now(timezone.utc)
-                    trade.status = "closed"
-                    trade.pnl = round(total_pnl, 2)
-                    trade.pnl_pct = round(pnl_pct, 2)
-                    db.commit()
-
-            level = "INFO" if result.get("success") else "ERROR"
-            msg = (
-                f"✅ Sold {result.get('shares')} shares of {ticker} @ ${result.get('price', 0):.2f}"
-                if result.get("success")
-                else f"❌ Sell failed for {ticker}: {result.get('error')}"
-            )
-            db.add(SystemLog(
-                timestamp=datetime.now(timezone.utc),
-                level=level,
-                category="sell",
-                message=msg,
-            ))
-            db.commit()
-
-        client.disconnect()
-        return {"status": "ok", "results": results}
-
+        return liquidate_all_positions(db, trading_mode)
     except HTTPException:
         raise
     except Exception as e:
@@ -975,7 +898,7 @@ class SellStockRequest(BaseModel):
     ticker: str
 
 
-@app.post("/api/sell-stock", dependencies=[Depends(require_auth)])
+@app.post("/api/sell-stock", dependencies=[Depends(require_admin)])
 def sell_single_stock(body: SellStockRequest, db: Session = Depends(get_db)):
     """
     Sells all shares of a single stock position.
@@ -1022,90 +945,9 @@ def sell_single_stock(body: SellStockRequest, db: Session = Depends(get_db)):
         }
 
     # Market is open — sell immediately
+    from services.broker_actions import liquidate_single_position
     try:
-        client = IBKRClient(trading_mode=trading_mode)
-        connected = client.connect(retries=2, delay=3)
-        if not connected:
-            raise HTTPException(status_code=503, detail="Could not connect to IB Gateway")
-
-        positions = client.get_positions()
-        target_pos = None
-        for pos in positions:
-            if pos["ticker"] == ticker:
-                target_pos = pos
-                break
-
-        if not target_pos:
-            client.disconnect()
-            raise HTTPException(status_code=404, detail=f"No open position found for {ticker}")
-
-        live_shares = target_pos["shares"]
-        # Zero means nothing to close
-        if live_shares == 0:
-            client.disconnect()
-            raise HTTPException(
-                status_code=400,
-                detail=f"Cannot close {ticker}: zero share count"
-            )
-        # Negative shares = short position — place_sell_order routes to buy-to-cover automatically
-
-        result = client.place_sell_order(ticker, live_shares)
-
-        if result.get("success"):
-            sell_price = result["price"]
-            sell_fees = result.get("fees", 0.0)
-
-            trade = (
-                db.query(Trade)
-                .filter(
-                    Trade.ticker == ticker,
-                    Trade.status.in_(["open", "sold_half"]),
-                    Trade.mode == trading_mode,
-                )
-                .order_by(Trade.buy_time.desc())
-                .first()
-            )
-            if trade:
-                buy_price = trade.buy_price or 0.0
-                partial_already_realised = trade.realised_partial_pnl or 0.0
-                remaining_pnl = (sell_price - buy_price) * live_shares
-                total_pnl = remaining_pnl + partial_already_realised
-                original_cost = buy_price * trade.shares if trade.shares else 1
-                pnl_pct = (total_pnl / original_cost * 100) if original_cost else 0.0
-
-                trade.sell_price = sell_price
-                trade.sell_time = datetime.now(timezone.utc)
-                trade.status = "closed"
-                trade.pnl = round(total_pnl, 2)
-                trade.pnl_pct = round(pnl_pct, 2)
-                trade.fees = round((trade.fees or 0.0) + sell_fees, 4)
-                db.commit()
-
-                # Cancel ALL open IBKR orders associated with this ticker now that it is sold
-                client.cancel_all_orders_for_ticker(ticker)
-
-        level = "INFO" if result.get("success") else "ERROR"
-        msg = (
-            f"✅ Manual sell: sold {result.get('shares')} shares of {ticker} @ ${result.get('price', 0):.2f}"
-            if result.get("success")
-            else f"❌ Manual sell failed for {ticker}: {result.get('error')}"
-        )
-        db.add(SystemLog(
-            timestamp=datetime.now(timezone.utc),
-            level=level,
-            category="sell",
-            message=msg,
-        ))
-        db.commit()
-
-        client.disconnect()
-        return {
-            "status": "ok" if result.get("success") else "error",
-            "ticker": ticker,
-            "deferred": False,
-            "result": result,
-        }
-
+        return liquidate_single_position(db, ticker, trading_mode)
     except HTTPException:
         raise
     except Exception as e:
@@ -1259,7 +1101,7 @@ def get_pnl_history(db: Session = Depends(get_db)):
     }
 
 
-@app.post("/api/trigger-snapshot", dependencies=[Depends(require_auth)])
+@app.post("/api/trigger-snapshot", dependencies=[Depends(require_admin)])
 def trigger_snapshot(background_tasks: BackgroundTasks):
     """Manually triggers a NetLiquidation snapshot (useful for testing or if the
     scheduled job was missed). Runs in the background."""

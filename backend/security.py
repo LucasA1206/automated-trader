@@ -4,6 +4,7 @@ security.py — Production-grade security middleware, rate limiting, and request
 
 import time
 import logging
+import threading
 from collections import defaultdict
 from typing import Dict, Tuple
 
@@ -74,6 +75,7 @@ class RateLimiter:
 
     def __init__(self):
         # ip -> list of request timestamps
+        self._lock = threading.Lock()
         self.requests: Dict[str, list[float]] = defaultdict(list)
 
     def is_allowed(self, client_ip: str, max_requests: int, window_seconds: int) -> Tuple[bool, int]:
@@ -83,26 +85,33 @@ class RateLimiter:
         now = time.time()
         window_start = now - window_seconds
 
-        # Clean old timestamps
-        history = [ts for ts in self.requests[client_ip] if ts > window_start]
-        self.requests[client_ip] = history
+        with self._lock:
+            history = [ts for ts in self.requests[client_ip] if ts > window_start]
+            if history:
+                self.requests[client_ip] = history
+            else:
+                self.requests.pop(client_ip, None)
 
-        if len(history) >= max_requests:
-            retry_after = int(window_seconds - (now - history[0])) + 1
-            return False, max(1, retry_after)
+            if len(history) >= max_requests:
+                retry_after = int(window_seconds - (now - history[0])) + 1
+                return False, max(1, retry_after)
 
-        self.requests[client_ip].append(now)
-        return True, 0
+            self.requests[client_ip].append(now)
+            return True, 0
 
 
 rate_limiter = RateLimiter()
 
 
 def get_client_ip(request: Request) -> str:
-    """Extracts client IP, honoring X-Forwarded-For if behind a reverse proxy (Railway/Vercel)."""
+    """Extracts client IP, using the proxy-appended rightmost X-Forwarded-For hop."""
     forwarded = request.headers.get("X-Forwarded-For")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        # Reverse proxies (Railway/Vercel) append the true peer IP on the right;
+        # taking [0] trusts client-supplied header prefixes.
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if parts:
+            return parts[-1]
     return request.client.host if request.client else "127.0.0.1"
 
 

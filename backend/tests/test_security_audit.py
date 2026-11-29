@@ -94,6 +94,41 @@ class TestSecurityHardening(unittest.TestCase):
         )
         self.assertEqual(res_viewer.status_code, 403)
 
+    def test_viewer_blocked_from_execution_endpoints(self):
+        """Verify viewer role cannot trigger buy/sell/scan-stop/snapshot endpoints."""
+        viewer_token = auth.create_access_token("viewer", role="viewer")
+        headers = {"Authorization": f"Bearer {viewer_token}"}
+        endpoints = [
+            ("/api/entry-monitor", None),
+            ("/api/candidates/retry-buy", None),
+            ("/api/scan/stop", None),
+            ("/api/sell-all", None),
+            ("/api/sell-all-ibkr", None),
+            ("/api/sell-stock", {"ticker": "AAPL"}),
+            ("/api/trigger-snapshot", None),
+        ]
+        for path, body in endpoints:
+            res = self.client.post(path, headers=headers, json=body)
+            self.assertEqual(res.status_code, 403, f"Expected 403 for viewer on {path}, got {res.status_code}")
+
+    def test_xff_spoofing_does_not_bypass_rate_limit(self):
+        """Spoofing leftmost X-Forwarded-For IP must not bypass login rate limiting."""
+        rate_limiter.requests.clear()
+        for i in range(5):
+            res = self.client.post(
+                "/api/auth/login",
+                headers={"X-Forwarded-For": f"10.0.0.{i}, 198.51.100.42"},
+                json={"username": "testadmin", "password": "wrong"},
+            )
+            self.assertEqual(res.status_code, 401)
+
+        res_blocked = self.client.post(
+            "/api/auth/login",
+            headers={"X-Forwarded-For": "10.0.0.99, 198.51.100.42"},
+            json={"username": "testadmin", "password": "wrong"},
+        )
+        self.assertEqual(res_blocked.status_code, 429)
+
 
 if __name__ == "__main__":
     unittest.main()

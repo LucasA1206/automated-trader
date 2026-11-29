@@ -119,9 +119,11 @@ def set_auth_cookie(response: Response, token: str) -> None:
 
 def clear_auth_cookie(response: Response) -> None:
     """Clears authentication cookie."""
+    is_prod = os.getenv("ENVIRONMENT", "production").lower() == "production"
     response.delete_cookie(
         key=COOKIE_NAME,
         httponly=True,
+        secure=is_prod,
         samesite="lax",
         path="/",
     )

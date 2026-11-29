@@ -14,3 +14,13 @@ Whenever analyzing this codebase, investigating system architecture, tracing dat
    - Key system bridge nodes (`IBKRClient`, `compute_composite_score`, `job_pre_market_scan`, `compute_regime_status`, `Trade`, `get_setting`) connect multiple isolated communities. Always check their cross-community edges before modifying interfaces.
 3. **Keep the Graph in Sync**:
    - After substantial architectural changes or new modules, run `/graphify --update` to re-extract modified files so the knowledge graph stays aligned with the code.
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
