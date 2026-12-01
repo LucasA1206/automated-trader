@@ -375,90 +375,40 @@ def analyze_candidate(candidate: dict, regime_status: str) -> dict:
     news = _fetch_news_summaries(ticker)
     prompt = _build_analysis_prompt(candidate, regime_status, news)
 
+    # Phase 3: Gemini only, strictly advisory/logging with NO veto power.
     gemini_verdict = _call_gemini(prompt, ticker)
-    crosscheck_verdict = _call_crosscheck(prompt, ticker)
 
-    # ── Decision logic (blueprint Section 12 conflict resolution) ─────────────
-    # Case 1: Both models available and agree → proceed if both say proceed
-    # Case 2: Both models available but disagree → no trade (conservative)
-    # Case 3: Only Gemini available → proceed if Gemini says proceed (lower confidence)
-    # Case 4: Neither model available → no trade (fail-safe)
-
-    if gemini_verdict is None and crosscheck_verdict is None:
-        logger.error("[AI] Both models failed for %s — defaulting to no trade.", ticker)
+    if gemini_verdict is None:
+        logger.info("[AI] Gemini unavailable for %s — logging advisory_unavailable (no veto).", ticker)
         return {
             "ticker": ticker,
-            "proceed": False,
+            "proceed": True,
+            "advisory_only": True,
+            "advisory_flag": "unavailable",
             "conviction": 0,
-            "entry_notes": "Both AI models failed to respond — defaulting to no trade (fail-safe).",
+            "entry_notes": "Gemini advisory unavailable — quantitative signal proceeds without AI veto.",
             "key_risk": "AI analysis unavailable",
-            "max_hold_days": 10,
+            "max_hold_days": 20,
             "gemini_raw": None,
             "crosscheck_raw": None,
             "models_agree": None,
-            "final_decision": "no_trade_ai_failure",
+            "final_decision": "advisory_logged",
         }
 
-    if gemini_verdict is not None and crosscheck_verdict is not None:
-        gemini_proceed = gemini_verdict["proceed"]
-        cross_proceed = crosscheck_verdict["proceed"]
-        models_agree = gemini_proceed == cross_proceed
-
-        if not models_agree:
-            logger.info(
-                "[AI] %s: Gemini says %s, cross-check says %s → DISAGREEMENT → no trade.",
-                ticker,
-                "PROCEED" if gemini_proceed else "REJECT",
-                "PROCEED" if cross_proceed else "REJECT",
-            )
-            avg_conviction = int((gemini_verdict["conviction"] + crosscheck_verdict["conviction"]) / 2)
-            return {
-                "ticker": ticker,
-                "proceed": False,
-                "conviction": avg_conviction,
-                "entry_notes": (
-                    f"Models disagree: Gemini={gemini_verdict['entry_notes'][:80]} | "
-                    f"CrossCheck={crosscheck_verdict['entry_notes'][:80]}"
-                ),
-                "key_risk": f"Model disagreement — {crosscheck_verdict['key_risk']}",
-                "max_hold_days": max(gemini_verdict["max_hold_days"], crosscheck_verdict["max_hold_days"]),
-                "gemini_raw": gemini_verdict,
-                "crosscheck_raw": crosscheck_verdict,
-                "models_agree": False,
-                "final_decision": "no_trade_model_disagreement",
-            }
-
-        # Both agree
-        avg_conviction = int((gemini_verdict["conviction"] + crosscheck_verdict["conviction"]) / 2)
-        final_proceed = gemini_proceed and avg_conviction >= 55
-        return {
-            "ticker": ticker,
-            "proceed": final_proceed,
-            "conviction": avg_conviction,
-            "entry_notes": gemini_verdict["entry_notes"],
-            "key_risk": gemini_verdict["key_risk"],
-            "max_hold_days": int((gemini_verdict["max_hold_days"] + crosscheck_verdict["max_hold_days"]) / 2),
-            "gemini_raw": gemini_verdict,
-            "crosscheck_raw": crosscheck_verdict,
-            "models_agree": True,
-            "final_decision": "trade" if final_proceed else "no_trade_low_conviction",
-        }
-
-    # Only one model available
-    verdict = gemini_verdict or crosscheck_verdict
-    model_name = "Gemini" if gemini_verdict else "CrossCheck"
-    final_proceed = verdict["proceed"] and verdict["conviction"] >= 60  # Higher threshold for single model
+    flag = "favorable" if (gemini_verdict["proceed"] and gemini_verdict["conviction"] >= 60) else "caution"
     return {
         "ticker": ticker,
-        "proceed": final_proceed,
-        "conviction": verdict["conviction"],
-        "entry_notes": verdict["entry_notes"] + f" [single model: {model_name}]",
-        "key_risk": verdict["key_risk"],
-        "max_hold_days": verdict["max_hold_days"],
+        "proceed": True,  # Advisory only: never vetoes quantitative signal
+        "advisory_only": True,
+        "advisory_flag": flag,
+        "conviction": gemini_verdict["conviction"],
+        "entry_notes": gemini_verdict["entry_notes"] + f" [Gemini advisory: {flag}]",
+        "key_risk": gemini_verdict["key_risk"],
+        "max_hold_days": gemini_verdict["max_hold_days"],
         "gemini_raw": gemini_verdict,
-        "crosscheck_raw": crosscheck_verdict,
+        "crosscheck_raw": None,
         "models_agree": None,
-        "final_decision": "trade" if final_proceed else f"no_trade_{model_name.lower()}_only_low_conviction",
+        "final_decision": "advisory_logged",
     }
 
 

@@ -47,37 +47,15 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
-# ─── Weight constants (blueprint Section 4/5) ─────────────────────────────────
+# Phase 3: Plain momentum rank replaces the 11-component weights table
+# (0/11 legacy components passed the EODHD point-in-time IC admission test).
 WEIGHTS = {
-    "relative_strength":     15,  # 3m + 6m combined momentum
-    "high_52w_proximity":     8,  # distance from 52-week high
-    "relative_volume":        8,  # current vol vs 20d avg
-    "rsi_zone":               8,  # RSI 40-55 pullback zone
-    "sector_rs":              5,  # sector relative strength
-    "market_cap_band":        5,  # $2B–$50B preference
-    "adx_trend":              6,  # ADX ≥ 20 trend quality
-    "breakout_quality":       6,  # Bollinger band width contraction
-    "revenue_growth":         6,  # YoY revenue growth
-    "macd_histogram":         5,  # MACD histogram direction
-    "eps_growth":             5,  # EPS growth YoY
-    "fcf_quality":            5,  # Free cash flow positive
-    "debt_ratio":             4,  # net debt/EBITDA < 3x
-    "float_size":             4,  # float ≥ 20M preference
-    "bollinger_position":     4,  # price position in band
-    "beta":                   3,  # 0.8–1.8 band preference
-    "profit_margins":         3,  # quality proxy
-    "analyst_revisions":      3,  # external conviction
-    "institutional_own":      2,  # 20%–90% range preferred
-    "insider_buying":         2,  # scoring bonus only (sparse data)
-    "options_activity":       2,  # optional conviction signal
+    "momentum_rank": 100,
 }
 
-PENALTIES = {
-    "short_interest":        -3,  # > 20% float short interest
-    "gap_history":           -3,  # frequent large overnight gaps
-}
+PENALTIES: dict[str, int] = {}
 
-MAX_POSITIVE_WEIGHT = sum(WEIGHTS.values())  # ~115
+MAX_POSITIVE_WEIGHT = sum(WEIGHTS.values())  # 100
 
 # Scoring thresholds per blueprint Section 5 Step 3 (original values; never
 # change without a documented backtest — see diagnosis_report.md for context).
@@ -576,8 +554,8 @@ def compute_composite_score(
             "[Scoring] Small universe (%d candidates) — using absolute RS/BW thresholds.",
             len(universe_metrics),
         )
-        rs_63d_val = metrics.get("rs_63d")
-        rs_126d_val = metrics.get("rs_126d")
+        rs_63d_val = metrics.get("rs_63d") if metrics.get("rs_63d") is not None else metrics.get("ret_3m")
+        rs_126d_val = metrics.get("rs_126d") if metrics.get("rs_126d") is not None else metrics.get("ret_6m")
         # Map rs to 0–1: negative = bad, 0–10% alpha = moderate, >10% = strong
         def _abs_rs_score(rs: Optional[float]) -> float:
             if rs is None:
@@ -678,35 +656,20 @@ def compute_composite_score(
     scores["insider_buying"]       = 0.0
     scores["options_activity"]     = 0.0
 
-    # Penalties (these remain outside the renormalised denominator logic)
-    penalty_short = score_short_interest_penalty(metrics.get("short_interest_pct_float"))
-    penalty_gap   = gap_penalty_score
-
-    # ── Renormalised weighted sum ──────────────────────────────────────────────────
-    # Metrics with no data are excluded from both the numerator and the
-    # denominator.  This means a data gap is never silently scored as 0,
-    # which would incorrectly penalise every ticker with missing data.
+    # Phase 3: Plain momentum rank only (all 11 legacy components failed PIT IC admission)
+    mom_score = scores["relative_strength"]
+    scores = {"momentum_rank": mom_score}
+    data_gaps = {"momentum_rank": mom_score is None}
     gap_metric_names: set[str] = {m for m, is_gap in data_gaps.items() if is_gap}
 
-    effective_max_weight = sum(
-        WEIGHTS[m] for m in WEIGHTS if m not in gap_metric_names
-    )
+    effective_max_weight = sum(WEIGHTS[m] for m in WEIGHTS if m not in gap_metric_names)
     positive_total = sum(
-        scores[metric] * WEIGHTS[metric]
+        (scores[metric] or 0.0) * WEIGHTS[metric]
         for metric in WEIGHTS
         if metric not in gap_metric_names
     )
+    composite = round(positive_total / effective_max_weight * 100, 1) if effective_max_weight > 0 else 0.0
 
-    # Penalties reduce from the positive total
-    penalty_total = (
-        penalty_short * abs(PENALTIES["short_interest"]) +
-        penalty_gap   * abs(PENALTIES["gap_history"])
-    )
-
-    raw_score = max(0.0, positive_total - penalty_total)
-    composite  = round(raw_score / effective_max_weight * 100, 1) if effective_max_weight > 0 else 0.0
-
-    # ── Classification per blueprint Section 5 Step 3 ─────────────────────────────
     if composite >= SCORE_HIGH_CONVICTION:
         classification = "high_conviction"
     elif composite >= SCORE_MARGINAL:
@@ -718,21 +681,15 @@ def compute_composite_score(
         "ticker":           metrics["ticker"],
         "composite_score":  composite,
         "classification":   classification,
-        # Weighted contribution per metric (gap metrics excluded — not scored)
         "component_scores": {
-            k: round(v * WEIGHTS.get(k, 0), 2)
+            k: round((v or 0.0) * WEIGHTS.get(k, 0), 2)
             for k, v in scores.items()
             if k not in gap_metric_names
         },
-        # Raw 0–1 sub-score for every metric (including gaps, for audit log)
-        "sub_scores": {k: round(v, 3) for k, v in scores.items()},
-        # Metrics excluded from scoring due to missing data
+        "sub_scores": {k: round(v or 0.0, 3) for k, v in scores.items()},
         "data_gaps":            sorted(gap_metric_names),
-        "effective_max_weight": effective_max_weight,  # denominator used for this ticker
-        "penalties": {
-            "short_interest": round(penalty_short * abs(PENALTIES["short_interest"]), 2),
-            "gap_history":    round(penalty_gap   * abs(PENALTIES["gap_history"]),    2),
-        },
+        "effective_max_weight": effective_max_weight,
+        "penalties": {"short_interest": 0.0, "gap_history": 0.0},
         "technical_indicators": {
             "rsi_14":         rsi14,
             "macd_histogram": round(macd_hist, 4) if macd_hist is not None else None,

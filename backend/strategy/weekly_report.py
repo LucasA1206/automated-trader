@@ -60,6 +60,46 @@ def _bucket_stats(trades: list, min_bucket_trades: int) -> dict:
     }
 
 
+def compute_ai_advisory_summary(
+    closed_trades: list,
+    ai_picks: Optional[list] = None,
+    min_bucket_trades: int = 10,
+) -> dict:
+    """
+    Compare Gemini advisory flags (favorable / caution / unavailable) against
+    closed trade outcomes. Labels any bucket with n < min_bucket_trades as
+    'insufficient data'.
+    """
+    pick_by_ticker = {}
+    for p in (ai_picks or []):
+        tkr = getattr(p, "ticker", None)
+        if tkr:
+            pick_by_ticker[tkr] = p
+
+    def _classify_flag(trade) -> str:
+        reason = (getattr(trade, "ai_reason", None) or "").lower()
+        if not reason and getattr(trade, "ticker", None) in pick_by_ticker:
+            reason = (getattr(pick_by_ticker[trade.ticker], "reason", None) or "").lower()
+        for flag in ("caution", "favorable", "unavailable"):
+            if f"[{flag}]" in reason or reason.startswith(flag):
+                return flag
+        return "unknown"
+
+    buckets: dict[str, list] = {"favorable": [], "caution": [], "unavailable": [], "unknown": []}
+    for t in closed_trades:
+        buckets[_classify_flag(t)].append(t)
+
+    return {
+        "min_bucket_trades": min_bucket_trades,
+        "total_trades": len(closed_trades),
+        "by_advisory_flag": {
+            k: _bucket_stats(v, min_bucket_trades)
+            for k, v in buckets.items()
+            if v or k in ("favorable", "caution")
+        },
+    }
+
+
 def _score_bucket(score: Optional[float]) -> str:
     if score is None:
         return "unknown"
@@ -138,7 +178,7 @@ def generate_weekly_report(
     """
     from models import (
         Trade, TradeJournalEntry, AccountSnapshot, ScanResult, AIPick,
-        DataHealthCheck, SystemAlert, WeeklyReport,
+        SystemAlert, WeeklyReport,
     )
     from strategy.baselines import get_active_baseline
     from strategy.derisk_engine import get_derisk_state
@@ -343,13 +383,7 @@ def generate_weekly_report(
         "expected_trades_per_week": [baseline["trades_per_week_min"], baseline["trades_per_week_max"]],
     }
 
-    # ── 6. Data-Quality Summary (Feature 3) ───────────────────────────────────
-    dq_rows = (
-        db.query(DataHealthCheck)
-        .filter(DataHealthCheck.checked_at >= start_dt, DataHealthCheck.checked_at <= end_dt)
-        .all()
-    )
-    dq_status_counts = Counter(r.status for r in dq_rows)
+    # ── 6. Alerts Summary ───────────────────────────────────────────────────
     alerts_in_period = (
         db.query(SystemAlert)
         .filter(SystemAlert.created_at >= start_dt, SystemAlert.created_at <= end_dt)
@@ -358,14 +392,27 @@ def generate_weekly_report(
     alert_severity_counts = Counter(a.severity for a in alerts_in_period)
 
     data_quality_summary = {
-        "total_checks": len(dq_rows),
-        "status_counts": dict(dq_status_counts),
+        "total_checks": 0,
+        "status_counts": {},
         "total_alerts": len(alerts_in_period),
         "alert_severity_counts": dict(alert_severity_counts),
     }
 
     # ── 7. Shadow-Mode Summary (Feature 4) ────────────────────────────────────
     shadow_summary = compute_shadow_summary(db, cfg)
+
+    # ── 7b. Gemini AI Advisory Summary (Phase 3) ──────────────────────────────
+    try:
+        period_picks = (
+            db.query(AIPick)
+            .filter(AIPick.scan_date >= start_d, AIPick.scan_date <= end_d)
+            .all()
+        )
+    except Exception:
+        period_picks = []
+    ai_advisory_summary = compute_ai_advisory_summary(
+        closed_trades, ai_picks=period_picks, min_bucket_trades=min_bucket
+    )
 
     # ── 8. Factual "What to look at" Section (No causal speculation/advice) ────
     observations = []
@@ -420,6 +467,7 @@ def generate_weekly_report(
         "baseline_comparison": baseline_comparison,
         "data_quality_summary": data_quality_summary,
         "shadow_summary": shadow_summary,
+        "ai_advisory_summary": ai_advisory_summary,
         "what_to_look_at": observations,
     }
 
