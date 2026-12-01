@@ -128,6 +128,33 @@ export default function PortfolioTab({
   const [actionInProgress, setActionInProgress] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
+  // Strategy & Rebalance states (Phase 4)
+  const [strategyStatus, setStrategyStatus] = useState<{
+    active_strategy: string;
+    allowed_strategies: string[];
+    paper_only: boolean;
+    latest_proposal?: {
+      proposal_id: string;
+      as_of: string;
+      strategy_name: string;
+      status: string;
+      estimated_commission_usd: number;
+      notes?: string;
+      target_weights?: Record<string, number>;
+      orders: Array<{
+        ticker: string;
+        action: string;
+        shares: number;
+        est_price: number;
+        est_notional: number;
+        est_commission: number;
+        reason?: string;
+      }>;
+    } | null;
+  } | null>(null);
+  const [rebalanceBusy, setRebalanceBusy] = useState(false);
+  const [rebalanceMsg, setRebalanceMsg] = useState<string | null>(null);
+
   // Fetch live portfolio from IBKR
   const fetchPortfolio = useCallback(async () => {
     try {
@@ -170,10 +197,24 @@ export default function PortfolioTab({
     }
   }, [authFetch]);
 
+  // Fetch strategy & rebalance status
+  const fetchStrategyStatus = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/strategy/status');
+      if (res.ok) {
+        const json = await res.json();
+        setStrategyStatus(json);
+      }
+    } catch {
+      // Fail silently
+    }
+  }, [authFetch]);
+
   useEffect(() => {
     fetchPortfolio();
     fetchPnlHistory();
     fetchFxRate();
+    fetchStrategyStatus();
 
     const interval = setInterval(fetchPortfolio, 30_000);
     const pnlInterval = setInterval(fetchPnlHistory, 60_000);
@@ -181,7 +222,69 @@ export default function PortfolioTab({
       clearInterval(interval);
       clearInterval(pnlInterval);
     };
-  }, [fetchPortfolio, fetchPnlHistory, fetchFxRate]);
+  }, [fetchPortfolio, fetchPnlHistory, fetchFxRate, fetchStrategyStatus]);
+
+  const handleSetActiveStrategy = async (nextStrategy: string) => {
+    setRebalanceBusy(true);
+    setRebalanceMsg(null);
+    try {
+      const res = await authFetch('/api/strategy/active', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active_strategy: nextStrategy }),
+      });
+      if (res.ok) {
+        setRebalanceMsg(`Active strategy set to ${nextStrategy}`);
+        await fetchStrategyStatus();
+      } else {
+        const err = await res.json();
+        setRebalanceMsg(`Failed: ${err.detail || 'Error updating strategy'}`);
+      }
+    } catch {
+      setRebalanceMsg('Network error updating strategy');
+    } finally {
+      setRebalanceBusy(false);
+    }
+  };
+
+  const handlePreviewRebalance = async () => {
+    setRebalanceBusy(true);
+    setRebalanceMsg(null);
+    try {
+      const res = await authFetch('/api/strategy/rebalance/preview', { method: 'POST' });
+      const json = await res.json();
+      if (res.ok) {
+        setRebalanceMsg(json.proposal?.notes || 'Preview generated.');
+        await fetchStrategyStatus();
+      } else {
+        setRebalanceMsg(`Preview failed: ${json.detail || 'Unknown error'}`);
+      }
+    } catch {
+      setRebalanceMsg('Network error generating preview');
+    } finally {
+      setRebalanceBusy(false);
+    }
+  };
+
+  const handleProposalAction = async (proposalId: string, action: 'approve' | 'reject') => {
+    setRebalanceBusy(true);
+    setRebalanceMsg(null);
+    try {
+      const res = await authFetch(`/api/strategy/rebalance/${proposalId}/${action}`, { method: 'POST' });
+      const json = await res.json();
+      if (res.ok) {
+        setRebalanceMsg(`Proposal ${action}d (${json.proposal?.status || 'done'}).`);
+        await fetchStrategyStatus();
+        await fetchPortfolio();
+      } else {
+        setRebalanceMsg(`${action} failed: ${json.detail || 'Error'}`);
+      }
+    } catch {
+      setRebalanceMsg(`Network error during ${action}`);
+    } finally {
+      setRebalanceBusy(false);
+    }
+  };
 
   // Execute sell via manage modal
   const handleExecuteSell = async (ticker: string) => {
@@ -479,6 +582,111 @@ export default function PortfolioTab({
             <div className="value">{loading ? '—' : fmt(allTimeFeesAud, 'A$')}</div>
           </div>
         </div>
+      </div>
+
+      {/* ── Strategy & Rebalance Gate (Phase 4) ─────────────────── */}
+      <div className="theme-card" style={{ marginBottom: 24 }}>
+        <div className="table-header-flex" style={{ marginBottom: 12 }}>
+          <div>
+            <h3 className="table-title-bold">Strategy &amp; Monthly Rebalance (Paper Only)</h3>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
+              Trades execute in USD · AUD shown for local display · Manual approval required before any order
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <select
+              value={strategyStatus?.active_strategy ?? 'none'}
+              onChange={(e) => handleSetActiveStrategy(e.target.value)}
+              disabled={rebalanceBusy}
+              style={{
+                padding: '6px 10px',
+                borderRadius: 8,
+                background: 'var(--bg-secondary)',
+                color: 'var(--text-primary)',
+                border: '1px solid var(--border-color)',
+                fontSize: 13,
+              }}
+            >
+              {(strategyStatus?.allowed_strategies ?? ['none', 'S1_sma8m_vol6_inverse_vol_core6']).map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+            <button
+              onClick={handlePreviewRebalance}
+              disabled={rebalanceBusy}
+              className="btn-primary"
+              style={{ padding: '6px 14px', fontSize: 13 }}
+            >
+              {rebalanceBusy ? 'Working…' : 'Preview Rebalance'}
+            </button>
+          </div>
+        </div>
+
+        {rebalanceMsg && (
+          <div style={{ fontSize: 13, color: '#34d399', marginBottom: 10 }}>
+            {rebalanceMsg}
+          </div>
+        )}
+
+        {strategyStatus?.latest_proposal && (
+          <div style={{ fontSize: 13, borderTop: '1px solid var(--border-color)', paddingTop: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+              <span>
+                Proposal <code>{strategyStatus.latest_proposal.proposal_id}</code> · Status:{' '}
+                <strong>{strategyStatus.latest_proposal.status}</strong> · Est. Comm:{' '}
+                ${strategyStatus.latest_proposal.estimated_commission_usd.toFixed(2)} USD
+              </span>
+              {strategyStatus.latest_proposal.status === 'pending_approval' && (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    onClick={() => handleProposalAction(strategyStatus.latest_proposal!.proposal_id, 'approve')}
+                    disabled={rebalanceBusy}
+                    className="btn-primary"
+                    style={{ padding: '5px 12px', fontSize: 12, background: '#10b981' }}
+                  >
+                    Approve &amp; Execute (Paper)
+                  </button>
+                  <button
+                    onClick={() => handleProposalAction(strategyStatus.latest_proposal!.proposal_id, 'reject')}
+                    disabled={rebalanceBusy}
+                    className="btn-secondary"
+                    style={{ padding: '5px 12px', fontSize: 12 }}
+                  >
+                    Reject
+                  </button>
+                </div>
+              )}
+            </div>
+            {strategyStatus.latest_proposal.orders.length > 0 && (
+              <div style={{ overflowX: 'auto' }}>
+                <table className="data-table" style={{ width: '100%', fontSize: 12 }}>
+                  <thead>
+                    <tr>
+                      <th>Ticker</th>
+                      <th>Action</th>
+                      <th>Shares</th>
+                      <th>Est. Price (USD)</th>
+                      <th>Notional (USD)</th>
+                      <th>Est. Comm</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {strategyStatus.latest_proposal.orders.map((o) => (
+                      <tr key={`${o.ticker}-${o.action}`}>
+                        <td><strong>{o.ticker}</strong></td>
+                        <td style={{ color: o.action === 'BUY' ? '#34d399' : '#f87171' }}>{o.action}</td>
+                        <td>{o.shares}</td>
+                        <td>${o.est_price.toFixed(2)}</td>
+                        <td>${o.est_notional.toFixed(2)}</td>
+                        <td>${o.est_commission.toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ── P&L Over Time Chart Card ────────────────────────────── */}

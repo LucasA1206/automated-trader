@@ -433,6 +433,16 @@ def job_pre_market_scan():
             log_event(db, "scan", f"📅 {session_info['reason']}. Pre-market scan skipped.")
             return
 
+        from strategy.rebalance_engine import get_active_strategy_name
+        active_strategy = get_active_strategy_name(db)
+        if active_strategy in ("none", "S1_sma8m_vol6_inverse_vol_core6"):
+            log_event(
+                db,
+                "scan",
+                f"⏸️ Legacy pre-market swing scan skipped (ACTIVE_STRATEGY={active_strategy}).",
+            )
+            return
+
         trading_mode = get_setting(db, "trading_mode", "paper")
         scan_date = datetime.now(timezone.utc).date()
 
@@ -442,12 +452,6 @@ def job_pre_market_scan():
         from strategy.data_layer import compute_regime_status, clear_all_caches
         clear_all_caches()
         regime_data = compute_regime_status()
-
-        try:
-            from strategy.data_quality import check_regime_inputs
-            check_regime_inputs(db, regime_data, is_market_open=is_market_open())
-        except Exception as dq_exc:
-            logger.error("[PreMarketScan] Data-quality regime check error: %s", dq_exc)
 
         if regime_data is None:
             log_event(db, "scan",
@@ -542,13 +546,6 @@ def job_pre_market_scan():
                 + (" …" if len(no_data_tickers) > 10 else "")
             )
 
-        try:
-            from strategy.data_quality import check_api_health
-            check_api_health(db, no_data_count=len(no_data_tickers), total_universe=len(tickers))
-        except Exception as dq_exc:
-            logger.error("[PreMarketScan] Data-quality API health check error: %s", dq_exc)
-
-
         if not shortlist:
             log_event(db, "scan",
                       "✅ No candidates passed all mandatory filters — no trade today. "
@@ -623,24 +620,6 @@ def job_pre_market_scan():
         log_event(db, "scan",
                   f"Scoring done: {len(high_conviction)} high-conviction (≥{SCORE_HIGH_CONVICTION}), "
                   f"{len(marginal)} marginal ({SCORE_MARGINAL}-{SCORE_HIGH_CONVICTION-0.1}), {len(no_trade_list)} no-trade (<{SCORE_MARGINAL}).")
-
-        # ── Data-Quality Monitoring (Feature 3) ──────────────────────────────
-        try:
-            from strategy.data_quality import (
-                check_metric_coverage,
-                check_score_distribution,
-                check_price_sanity,
-            )
-            check_metric_coverage(db, all_scored, config=cfg)
-            check_score_distribution(db, all_scored, config=cfg)
-            ohlcv_map = {
-                c["ticker"]: c["df"]
-                for c in shortlist
-                if isinstance(c, dict) and c.get("ticker") and c.get("df") is not None
-            }
-            check_price_sanity(db, ohlcv_map=ohlcv_map, open_positions=open_positions, config=cfg, is_market_open=is_market_open())
-        except Exception as dq_exc:
-            logger.error("[PreMarketScan] Data-quality scoring monitor error: %s", dq_exc)
 
         # ── Diagnostic: full per-metric breakdown for every scored candidate ─────────
         for c in all_scored[:20]:
@@ -908,11 +887,6 @@ def ensure_pending_candidates_loaded(db):
 
 def _check_entry_safety_gates(db) -> tuple[bool, str]:
     """Shared safety gate check for both scheduled and manual entry monitors."""
-    from strategy.alerting import is_dq_critical_paused
-    dq_paused, dq_reason = is_dq_critical_paused(db)
-    if dq_paused:
-        return False, f"New entries paused due to critical data-quality alert: {dq_reason}"
-
     from strategy.derisk_engine import get_derisk_state
     derisk_state = get_derisk_state(db)
     if int(derisk_state.get("level", 0)) >= 2:
@@ -988,6 +962,16 @@ def job_entry_monitor():
             with _pending_candidates_lock:
                 _pending_candidates.clear()
                 _scan_date_today = None
+            return
+
+        from strategy.rebalance_engine import get_active_strategy_name
+        active_strategy = get_active_strategy_name(db)
+        if active_strategy in ("none", "S1_sma8m_vol6_inverse_vol_core6"):
+            log_event(
+                db,
+                "scan",
+                f"⏸️ Legacy pre-market swing scan skipped (ACTIVE_STRATEGY={active_strategy}).",
+            )
             return
 
         trading_mode = get_setting(db, "trading_mode", "paper")
@@ -1937,68 +1921,21 @@ def job_manual_entry_monitor(force: bool = False) -> dict:
         db.close()
 
 
-_last_spot_check_date = None
+_last_shadow_update_date = None
 
 
-def job_data_quality_monitor():
+def job_risk_and_shadow_monitor():
     """
     Runs every 5 minutes during market hours (09:30-16:00 ET, Mon-Fri).
-    Executes:
-      - Position & broker-side stop-order reconciliation (DB vs IBKR)
-      - Regime input freshness & validity check
-      - API health evaluation
-      - Daily cross-source price spot check (once per trading day)
-    Wrapped safely so monitor failures never crash the trading pipeline.
+    Evaluates the Automatic De-Risking Ladder and updates daily shadow-mode forward outcomes.
     """
-    global _last_spot_check_date
+    global _last_shadow_update_date
     db = SessionLocal()
     try:
-        mkt_open = is_market_open()
         from strategy.config import get_system_config
-        from strategy.data_quality import (
-            check_regime_inputs,
-            check_api_health,
-            reconcile_positions_and_stops,
-            run_cross_source_spot_check,
-        )
         cfg = get_system_config(db)
 
-        # 1. Regime input check
-        try:
-            from strategy.data_layer import compute_regime_status
-            regime_data = compute_regime_status()
-            check_regime_inputs(db, regime_data, config=cfg, is_market_open=mkt_open)
-        except Exception as exc:
-            logger.error("[DQMonitor] Regime check error: %s", exc)
-
-        # 2. API health check
-        try:
-            check_api_health(db, config=cfg)
-        except Exception as exc:
-            logger.error("[DQMonitor] API health check error: %s", exc)
-
-        # 3. Position & broker-side stop reconciliation
-        trading_mode = get_setting(db, "trading_mode", "paper")
-        client = IBKRClient(trading_mode=trading_mode)
-        try:
-            if client.connect(retries=2, delay=2):
-                reconcile_positions_and_stops(db, client, config=cfg, is_market_open=mkt_open)
-                client.disconnect()
-            else:
-                if mkt_open:
-                    from strategy.alerting import emit_alert
-                    emit_alert(
-                        db,
-                        alert_key="dq:ibkr_disconnected",
-                        severity="warning",
-                        category="reconciliation",
-                        title="IBKR Disconnected During Reconciliation",
-                        message="Could not connect to IB Gateway for position & stop reconciliation.",
-                    )
-        except Exception as exc:
-            logger.error("[DQMonitor] Position reconciliation error: %s", exc)
-
-        # 4. Evaluate Automatic De-Risking Ladder (Feature 1)
+        # 1. Evaluate Automatic De-Risking Ladder
         try:
             from strategy.derisk_engine import evaluate_derisk_ladder
             latest_snap = db.query(AccountSnapshot).order_by(AccountSnapshot.date.desc()).first()
@@ -2014,26 +1951,23 @@ def job_data_quality_monitor():
                 config=cfg,
             )
             if dr_state.get("should_flatten"):
-                logger.critical("[DQMonitor] De-risk Level 3 triggered — executing flatten & halt via execution layer!")
+                logger.critical("[RiskMonitor] De-risk Level 3 triggered — executing flatten & halt!")
                 sell_all_ibkr(reason="derisk_level_3_flatten_and_halt")
         except Exception as exc:
-            logger.error("[DQMonitor] De-risk evaluation error: %s", exc)
+            logger.error("[RiskMonitor] De-risk evaluation error: %s", exc)
 
-        # 5. Daily cross-source spot check & shadow forward-outcome update (once per calendar day)
+        # 2. Daily shadow forward-outcome update (once per calendar day)
         today = datetime.now(timezone.utc).date()
-        if _last_spot_check_date != today:
+        if _last_shadow_update_date != today:
             try:
-                open_trades = db.query(Trade).filter(Trade.status.in_(["open", "sold_half"])).all()
-                sample_tickers = [t.ticker for t in open_trades[:3]]
-                run_cross_source_spot_check(db, sample_tickers=sample_tickers, config=cfg)
                 from strategy.shadow_tracker import update_open_shadow_outcomes
                 update_open_shadow_outcomes(db, config=cfg)
-                _last_spot_check_date = today
+                _last_shadow_update_date = today
             except Exception as exc:
-                logger.error("[DQMonitor] Cross-source spot check / shadow update error: %s", exc)
+                logger.error("[RiskMonitor] Shadow outcome update error: %s", exc)
 
     except Exception as exc:
-        logger.exception("[DQMonitor] Unhandled error: %s", exc)
+        logger.exception("[RiskMonitor] Unhandled error: %s", exc)
     finally:
         db.close()
 
@@ -2053,5 +1987,61 @@ def job_weekly_report():
         logger.exception("[WeeklyReport] Failed to generate weekly report: %s", exc)
     finally:
         db.close()
+
+
+def job_monthly_rebalance_preview():
+    """
+    Generate a manual-approval rebalance proposal for the configured Strategy
+    (never auto-executes orders; ACTIVE_STRATEGY='none' is a safe no-op).
+    """
+    db = SessionLocal()
+    try:
+        from strategy.rebalance_engine import (
+            RebalanceEngine,
+            build_live_data_view,
+            get_active_strategy_name,
+            required_symbols_for_strategy,
+        )
+        from strategy.strategy_base import PortfolioState
+
+        active = get_active_strategy_name(db)
+        if active == "none":
+            logger.info("[RebalanceJob] ACTIVE_STRATEGY='none' — no proposal generated.")
+            return
+
+        today = datetime.now(timezone.utc).date()
+        cash = 5400.0
+        equity = 5400.0
+        positions: dict[str, int] = {}
+
+        client = IBKRClient(trading_mode="paper")
+        if client.connect(retries=1, delay=2):
+            try:
+                acct = client.get_account_summary() or {}
+                cash = float(acct.get("TotalCashValue") or cash)
+                equity = float(acct.get("NetLiquidation") or equity)
+                for pos in (client.get_positions() or []):
+                    sym = pos.get("ticker")
+                    sh = int(pos.get("shares") or 0)
+                    if sym and sh > 0:
+                        positions[sym] = sh
+            finally:
+                client.disconnect()
+
+        engine = RebalanceEngine()
+        data_view, _ = build_live_data_view(required_symbols_for_strategy(active), as_of=today)
+        state = PortfolioState(as_of=today, cash=cash, equity=equity, positions=positions)
+        proposal = engine.generate_proposal(active, data_view, state, as_of=today)
+        engine.save_proposal(db, proposal)
+        log_event(
+            db,
+            "rebalance",
+            f"Generated monthly rebalance proposal {proposal['proposal_id']} ({proposal['status']}).",
+        )
+    except Exception as exc:
+        logger.exception("[RebalanceJob] Failed to generate rebalance proposal: %s", exc)
+    finally:
+        db.close()
+
 
 

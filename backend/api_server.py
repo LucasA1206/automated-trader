@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from database import get_db, init_db, get_setting, set_setting, SessionLocal
 from models import (
     Trade, SystemLog, Setting, AIPick, AccountSnapshot,
-    ScanResult, TradeJournalEntry, SystemAlert, DataHealthCheck,
+    ScanResult, TradeJournalEntry, SystemAlert,
     DeRiskState, DeRiskEvent, WeeklyReport,
 )
 from scheduler import create_scheduler, get_next_job_times
@@ -212,6 +212,7 @@ class SettingsBulkUpdate(BaseModel):
     sizing_beta_aware: Optional[str] = None
     exit_market_linked: Optional[str] = None
     gate_earnings_density: Optional[str] = None
+    active_strategy: Optional[str] = None
 
 
 def _sync_strategy_settings(db: Session, account_type: str) -> None:
@@ -1307,107 +1308,6 @@ def get_shadow_report(db: Session = Depends(get_db)):
 
 # ─── Self-Monitoring & Data Health Endpoints (Feature 3) ──────────────────
 
-@app.get("/api/monitoring/data-health", dependencies=[Depends(require_auth)])
-def get_data_health(db: Session = Depends(get_db)):
-    """
-    Returns current status of all 7 data-quality & reconciliation checks,
-    recent check history, API health stats, active alerts, and critical pause state.
-    """
-    import json as _json
-    from strategy.alerting import is_dq_critical_paused
-    from strategy.data_quality import api_health_tracker
-
-    check_names = [
-        "metric_coverage",
-        "score_distribution",
-        "regime_inputs",
-        "price_sanity",
-        "api_health",
-        "cross_source_spot_check",
-        "position_reconciliation",
-    ]
-    latest_checks = {}
-    for name in check_names:
-        row = (
-            db.query(DataHealthCheck)
-            .filter(DataHealthCheck.check_name == name)
-            .order_by(DataHealthCheck.checked_at.desc())
-            .first()
-        )
-        if row:
-            try:
-                details = _json.loads(row.details_json or "{}")
-            except Exception:
-                details = {}
-            latest_checks[name] = {
-                "check_name": row.check_name,
-                "status": row.status,
-                "summary": row.summary,
-                "details": details,
-                "checked_at": row.checked_at.isoformat() if row.checked_at else None,
-            }
-        else:
-            latest_checks[name] = {
-                "check_name": name,
-                "status": "unknown",
-                "summary": "Not yet run.",
-                "details": {},
-                "checked_at": None,
-            }
-
-    history_rows = (
-        db.query(DataHealthCheck)
-        .order_by(DataHealthCheck.checked_at.desc())
-        .limit(30)
-        .all()
-    )
-    history = [
-        {
-            "id": r.id,
-            "check_name": r.check_name,
-            "status": r.status,
-            "summary": r.summary,
-            "checked_at": r.checked_at.isoformat() if r.checked_at else None,
-        }
-        for r in history_rows
-    ]
-
-    active_alerts = (
-        db.query(SystemAlert)
-        .filter(
-            SystemAlert.acknowledged == False,  # noqa: E712
-            SystemAlert.resolved == False,  # noqa: E712
-        )
-        .order_by(SystemAlert.created_at.desc())
-        .limit(50)
-        .all()
-    )
-
-    paused, pause_reason = is_dq_critical_paused(db)
-
-    return {
-        "dq_critical_paused": paused,
-        "dq_pause_reason": pause_reason if paused else None,
-        "latest_checks": latest_checks,
-        "api_stats": api_health_tracker.get_stats(),
-        "active_alerts": [
-            {
-                "id": a.id,
-                "alert_key": a.alert_key,
-                "severity": a.severity,
-                "category": a.category,
-                "title": a.title,
-                "message": a.message,
-                "acknowledged": a.acknowledged,
-                "resolved": a.resolved,
-                "created_at": a.created_at.isoformat() if a.created_at else None,
-            }
-            for a in active_alerts
-        ],
-        "history": history,
-    }
-
-
 @app.get("/api/monitoring/alerts", dependencies=[Depends(require_auth)])
 def get_monitoring_alerts(
     severity: Optional[str] = None,
@@ -1455,14 +1355,6 @@ def ack_monitoring_alert(
     if res is None:
         raise HTTPException(status_code=404, detail="Alert not found")
     return res
-
-
-@app.post("/api/monitoring/run-health-check", dependencies=[Depends(require_admin)])
-def trigger_health_check(background_tasks: BackgroundTasks):
-    """Trigger an immediate data-quality & position reconciliation pass."""
-    from jobs import job_data_quality_monitor
-    background_tasks.add_task(job_data_quality_monitor)
-    return {"status": "started", "message": "Data-quality & reconciliation check started in background."}
 
 
 # ─── Automatic De-Risking Ladder Endpoints (Feature 1) ────────────────────
@@ -1594,6 +1486,142 @@ def trigger_weekly_report(db: Session = Depends(get_db)):
     from strategy.weekly_report import generate_weekly_report
     report = generate_weekly_report(db, deliver_alert=True)
     return {"status": "ok", "report": report}
+
+
+# ─── Strategy & Rebalance Endpoints (Phase 4) ────────────────────────────
+
+class ActiveStrategyUpdate(BaseModel):
+    active_strategy: str
+
+
+@app.get("/api/strategy/status", dependencies=[Depends(require_auth)])
+def get_strategy_status(db: Session = Depends(get_db)):
+    """Return active strategy, allowed strategies, paper-only status, AUD rate, and proposals."""
+    from strategy.rebalance_engine import (
+        ALLOWED_STRATEGIES,
+        RebalanceEngine,
+        get_active_strategy_name,
+    )
+    active = get_active_strategy_name(db)
+    engine = RebalanceEngine()
+    proposals = engine.list_proposals(db)
+    trading_mode = get_setting(db, "trading_mode", "paper")
+    rate_info = _get_usd_aud_rate()
+    return {
+        "active_strategy": active,
+        "allowed_strategies": sorted(ALLOWED_STRATEGIES),
+        "paper_only": True,
+        "trading_mode": trading_mode,
+        "account_currency": "USD",
+        "display_currency": "AUD",
+        "usd_aud_rate": rate_info.get("rate"),
+        "proposals": proposals,
+        "latest_proposal": proposals[0] if proposals else None,
+    }
+
+
+@app.post("/api/strategy/active", dependencies=[Depends(require_admin)])
+def set_active_strategy(body: ActiveStrategyUpdate, db: Session = Depends(get_db)):
+    """Set the active strategy ('none' or 'S1_sma8m_vol6_inverse_vol_core6')."""
+    from strategy.rebalance_engine import ALLOWED_STRATEGIES, normalize_strategy_name
+
+    raw = body.active_strategy.strip()
+    norm = normalize_strategy_name(raw)
+    if raw not in ALLOWED_STRATEGIES and raw != "S1":
+        raise HTTPException(
+            status_code=400,
+            detail=f"active_strategy must be one of {sorted(ALLOWED_STRATEGIES)}",
+        )
+    set_setting(db, "active_strategy", norm)
+    db.add(SystemLog(
+        timestamp=datetime.now(timezone.utc),
+        level="INFO",
+        category="strategy",
+        message=f"Active strategy updated to: {norm}",
+    ))
+    db.commit()
+    return {"status": "ok", "active_strategy": norm}
+
+
+@app.post("/api/strategy/rebalance/preview", dependencies=[Depends(require_admin)])
+def preview_rebalance(db: Session = Depends(get_db)):
+    """Generate a pending_approval rebalance proposal without placing any orders."""
+    from strategy.rebalance_engine import (
+        RebalanceEngine,
+        build_live_data_view,
+        get_active_strategy_name,
+        required_symbols_for_strategy,
+    )
+    from strategy.strategy_base import PortfolioState
+
+    active = get_active_strategy_name(db)
+    engine = RebalanceEngine()
+    today = datetime.now(timezone.utc).date()
+
+    if active == "none":
+        empty_state = PortfolioState(as_of=today, cash=0.0, equity=0.0)
+        proposal = engine.generate_proposal("none", build_live_data_view([], as_of=today)[0], empty_state, as_of=today)
+        return {"status": "ok", "proposal": proposal}
+
+    # Fetch account equity/cash & open positions from IBKR (paper-only verified) or DB fallback
+    cash = 5400.0
+    equity = 5400.0
+    positions: dict[str, int] = {}
+    client = IBKRClient(trading_mode="paper")
+    if client.connect(retries=1, delay=2):
+        try:
+            acct = client.get_account_summary() or {}
+            cash = float(acct.get("TotalCashValue") or cash)
+            equity = float(acct.get("NetLiquidation") or equity)
+            for pos in (client.get_positions() or []):
+                sym = pos.get("ticker")
+                sh = int(pos.get("shares") or 0)
+                if sym and sh > 0:
+                    positions[sym] = sh
+        finally:
+            client.disconnect()
+    else:
+        open_trades = db.query(Trade).filter(Trade.status.in_(["open", "sold_half"])).all()
+        for t in open_trades:
+            positions[t.ticker] = positions.get(t.ticker, 0) + int(t.shares or 0)
+
+    state = PortfolioState(as_of=today, cash=cash, equity=equity, positions=positions)
+    data_view, _ = build_live_data_view(required_symbols_for_strategy(active), as_of=today)
+    proposal = engine.generate_proposal(active, data_view, state, as_of=today)
+    engine.save_proposal(db, proposal)
+    return {"status": "ok", "proposal": proposal}
+
+
+@app.post("/api/strategy/rebalance/{proposal_id}/approve", dependencies=[Depends(require_admin)])
+def approve_rebalance(proposal_id: str, db: Session = Depends(get_db)):
+    """Approve and execute a pending rebalance proposal on the DU* paper account."""
+    from strategy.rebalance_engine import RebalanceEngine
+
+    engine = RebalanceEngine()
+    client = IBKRClient(trading_mode="paper")
+    if not client.connect(retries=1, delay=2):
+        raise HTTPException(status_code=503, detail="IBKR paper gateway unavailable or failed DU* verification")
+    try:
+        result = engine.execute_proposal(db, proposal_id, client)
+        return {"status": "ok", "proposal": result}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    finally:
+        client.disconnect()
+
+
+@app.post("/api/strategy/rebalance/{proposal_id}/reject", dependencies=[Depends(require_admin)])
+def reject_rebalance(proposal_id: str, db: Session = Depends(get_db)):
+    """Reject a pending rebalance proposal."""
+    from strategy.rebalance_engine import RebalanceEngine
+
+    engine = RebalanceEngine()
+    proposal = engine.reject_proposal(db, proposal_id)
+    if not proposal:
+        raise HTTPException(status_code=404, detail=f"Proposal {proposal_id} not found")
+    return {"status": "ok", "proposal": proposal}
 
 
 # ─── Entrypoint ───────────────────────────────────────────────────────────

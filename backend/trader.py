@@ -204,6 +204,9 @@ class IBKRClient:
                     )
                     self.ib.disconnect()
                 else:
+                    if self.trading_mode == "paper" and not self.verify_paper_account():
+                        self.ib.disconnect()
+                        return False
                     logger.info(
                         f"Connected to IB Gateway at {IB_HOST}:{self.port} "
                         f"(mode={self.trading_mode}, clientId={self._client_id})"
@@ -235,6 +238,58 @@ class IBKRClient:
 
         logger.error("Failed to connect to IB Gateway after all retries.")
         return False
+
+    def verify_paper_account(self) -> bool:
+        """
+        Fail-closed verification that the active session is strictly paper trading:
+          1. trading_mode == 'paper'
+          2. port is a paper port (PAPER_PORT, 4002, 4004, or 7497) and not LIVE_PORT
+          3. All IBKR account IDs start with 'DU'
+        """
+        if self.trading_mode != "paper":
+            logger.critical("Paper-only check failed: trading_mode=%r", self.trading_mode)
+            return False
+        allowed_paper_ports = {PAPER_PORT, 4002, 4004, 7497}
+        if self.port == LIVE_PORT or self.port not in allowed_paper_ports:
+            logger.critical("Paper-only check failed: non-paper port=%s", self.port)
+            return False
+
+        accounts: list[str] = []
+        try:
+            managed = self.ib.managedAccounts() or []
+            accounts.extend(str(a).strip() for a in managed if str(a).strip())
+        except Exception:
+            pass
+        if not accounts:
+            try:
+                vals = self.ib.accountValues() or []
+                accounts.extend(
+                    str(getattr(v, "account", "")).strip()
+                    for v in vals
+                    if str(getattr(v, "account", "")).strip()
+                )
+            except Exception:
+                pass
+
+        unique_accounts = sorted(set(accounts))
+        if not unique_accounts:
+            logger.critical("Paper-only check failed: no IBKR account ID found.")
+            return False
+        non_paper = [acct for acct in unique_accounts if not acct.startswith("DU")]
+        if non_paper:
+            logger.critical(
+                "Paper-only check FAILED: non-DU account ID(s) detected: %s",
+                non_paper,
+            )
+            return False
+        return True
+
+    def assert_paper_only(self) -> None:
+        """Raise RuntimeError if the client is not verified on a DU* paper account."""
+        if not self.verify_paper_account():
+            raise RuntimeError(
+                "Blocked broker call: IBKR session is not verified as a DU* paper account on a paper port."
+            )
 
     def disconnect(self):
         self.stop_keepalive()
