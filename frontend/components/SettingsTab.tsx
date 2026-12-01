@@ -15,6 +15,7 @@ export default function SettingsTab({ onModeChange, authFetch }: Props) {
 
   // Master Automation Controls
   const [automatedTrading, setAutomatedTrading] = useState(true);
+  const [liveTradingEnabled, setLiveTradingEnabled] = useState(false);
   const [dailyAiAnalysis, setDailyAiAnalysis] = useState(true);
 
   // Intraday Entry Guardrails
@@ -57,6 +58,9 @@ export default function SettingsTab({ onModeChange, authFetch }: Props) {
         }
         if (data.trader_enabled !== undefined) {
           setAutomatedTrading(data.trader_enabled === 'true');
+        }
+        if (data.live_trading_enabled !== undefined) {
+          setLiveTradingEnabled(data.live_trading_enabled === 'true');
         }
         if (data.scan_enabled !== undefined) {
           setDailyAiAnalysis(data.scan_enabled === 'true');
@@ -112,6 +116,7 @@ export default function SettingsTab({ onModeChange, authFetch }: Props) {
         body: JSON.stringify({
           trading_mode: accountType,
           trader_enabled: automatedTrading ? 'true' : 'false',
+          live_trading_enabled: liveTradingEnabled ? 'true' : 'false',
           scan_enabled: dailyAiAnalysis ? 'true' : 'false',
           entry_vwap_required: vwapConfirmation ? 'true' : 'false',
           entry_min_rel_vol: cleanRelVol,
@@ -299,6 +304,35 @@ export default function SettingsTab({ onModeChange, authFetch }: Props) {
                   type="checkbox"
                   checked={automatedTrading}
                   onChange={(e) => setAutomatedTrading(e.target.checked)}
+                />
+                <span className="toggle-slider" />
+              </label>
+            </div>
+
+            <div className="setting-toggle-row">
+              <div>
+                <div className="setting-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span>Live trading master switch</span>
+                  <span style={{
+                    fontSize: 10,
+                    background: liveTradingEnabled ? '#fee2e2' : '#f1f5f9',
+                    color: liveTradingEnabled ? '#b91c1c' : '#475569',
+                    padding: '1px 6px',
+                    borderRadius: 4,
+                    fontWeight: 700,
+                  }}>
+                    {liveTradingEnabled ? 'LIVE ARMED' : 'LIVE OFF'}
+                  </span>
+                </div>
+                <div className="setting-row-desc">
+                  When OFF, all live-mode scans, runs, and orders are blocked (paper mode continues normally).
+                </div>
+              </div>
+              <label className="toggle-switch">
+                <input
+                  type="checkbox"
+                  checked={liveTradingEnabled}
+                  onChange={(e) => setLiveTradingEnabled(e.target.checked)}
                 />
                 <span className="toggle-slider" />
               </label>

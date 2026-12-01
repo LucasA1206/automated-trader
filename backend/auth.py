@@ -40,6 +40,10 @@ JWT_SECRET: str = _env_secret
 
 IBKR_USERNAME: str = os.getenv("IB_USER", "")
 IBKR_PASSWORD: str = os.getenv("IB_PASS", "")
+IBKR_USERNAME_PAPER: str = os.getenv("IB_USER_PAPER", "")
+IBKR_PASSWORD_PAPER: str = os.getenv("IB_PASS_PAPER", "")
+IBKR_USERNAME_LIVE: str = os.getenv("IB_USER_LIVE", "")
+IBKR_PASSWORD_LIVE: str = os.getenv("IB_PASS_LIVE", "")
 
 # ─── PBKDF2 Password Hashing (OWASP recommended parameters) ────────────────────
 _PBKDF2_ITERATIONS = 600_000
@@ -180,12 +184,29 @@ def require_admin(claims: dict = Depends(require_auth)) -> dict:
 
 # ─── Credential validation ────────────────────────────────────────────────────
 
+def resolve_login_mode(username: str, password: str) -> tuple[bool, Optional[str]]:
+    """
+    Validate credentials and return (is_valid, target_trading_mode).
+    - Paper credentials (IB_USER_PAPER / IB_PASS_PAPER) -> (True, "paper")
+    - Live credentials  (IB_USER_LIVE  / IB_PASS_LIVE)  -> (True, "live")
+    - Legacy single-user credentials (IB_USER / IB_PASS) -> (True, None)
+    """
+    u = username.strip()
+    if IBKR_USERNAME_PAPER and IBKR_PASSWORD_PAPER:
+        if secrets.compare_digest(u, IBKR_USERNAME_PAPER.strip()) and verify_password(password, IBKR_PASSWORD_PAPER):
+            return True, "paper"
+    if IBKR_USERNAME_LIVE and IBKR_PASSWORD_LIVE:
+        if secrets.compare_digest(u, IBKR_USERNAME_LIVE.strip()) and verify_password(password, IBKR_PASSWORD_LIVE):
+            return True, "live"
+    if IBKR_USERNAME and IBKR_PASSWORD:
+        if secrets.compare_digest(u, IBKR_USERNAME.strip()) and verify_password(password, IBKR_PASSWORD):
+            return True, None
+    if not any([IBKR_USERNAME, IBKR_USERNAME_PAPER, IBKR_USERNAME_LIVE]):
+        logger.error("IB_USER / IB_USER_PAPER / IB_USER_LIVE env vars are not set — login is disabled.")
+    return False, None
+
+
 def validate_credentials(username: str, password: str) -> bool:
     """Validates provided credentials against configured admin credentials."""
-    if not IBKR_USERNAME or not IBKR_PASSWORD:
-        logger.error("IB_USER / IB_PASS env vars are not set — login is disabled.")
-        return False
-
-    username_ok = secrets.compare_digest(username.strip(), IBKR_USERNAME.strip())
-    password_ok = verify_password(password, IBKR_PASSWORD)
-    return username_ok and password_ok
+    ok, _ = resolve_login_mode(username, password)
+    return ok

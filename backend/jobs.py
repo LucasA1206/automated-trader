@@ -426,6 +426,9 @@ def job_pre_market_scan():
         if trader_enabled.lower() != "true":
             log_event(db, "scan", "Trader globally disabled — skipping pre-market scan.")
             return
+        if get_setting(db, "trading_mode", "paper") == "live" and get_setting(db, "live_trading_enabled", "false").lower() != "true":
+            log_event(db, "scan", "Live trading master switch (live_trading_enabled) is OFF — skipping pre-market scan.")
+            return
 
         from strategy.market_calendar import get_session_info
         session_info = get_session_info(datetime.now(_ET).date())
@@ -2022,6 +2025,14 @@ def job_monthly_rebalance_preview():
         )
         from strategy.strategy_base import PortfolioState
 
+        if get_setting(db, "trader_enabled", "true").lower() != "true":
+            logger.info("[RebalanceJob] trader_enabled is false — skipping.")
+            return
+        trading_mode = get_setting(db, "trading_mode", "paper")
+        if trading_mode == "live" and get_setting(db, "live_trading_enabled", "false").lower() != "true":
+            logger.info("[RebalanceJob] live_trading_enabled is false — skipping live rebalance preview.")
+            return
+
         active = get_active_strategy_name(db)
         if active == "none":
             logger.info("[RebalanceJob] ACTIVE_STRATEGY='none' — no proposal generated.")
@@ -2032,7 +2043,7 @@ def job_monthly_rebalance_preview():
         equity = 5400.0
         positions: dict[str, int] = {}
 
-        client = IBKRClient(trading_mode="paper")
+        client = IBKRClient(trading_mode=trading_mode)
         if client.connect(retries=1, delay=2):
             try:
                 acct = client.get_account_summary() or {}

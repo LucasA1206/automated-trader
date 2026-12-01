@@ -204,7 +204,7 @@ class IBKRClient:
                     )
                     self.ib.disconnect()
                 else:
-                    if self.trading_mode == "paper" and not self.verify_paper_account():
+                    if not self.verify_mode_account():
                         self.ib.disconnect()
                         return False
                     logger.info(
@@ -289,6 +289,53 @@ class IBKRClient:
         if not self.verify_paper_account():
             raise RuntimeError(
                 "Blocked broker call: IBKR session is not verified as a DU* paper account on a paper port."
+            )
+
+    def verify_live_account(self) -> bool:
+        """Verify live session uses a live port and non-DU account IDs."""
+        if self.trading_mode != "live":
+            return False
+        allowed_live_ports = {LIVE_PORT, 4001, 4003, 7496}
+        if self.port == PAPER_PORT or self.port not in allowed_live_ports:
+            logger.critical("Live-mode check failed: non-live port=%s", self.port)
+            return False
+        accounts: list[str] = []
+        try:
+            managed = self.ib.managedAccounts() or []
+            accounts.extend(str(a).strip() for a in managed if str(a).strip())
+        except Exception:
+            pass
+        if not accounts:
+            try:
+                vals = self.ib.accountValues() or []
+                accounts.extend(
+                    str(getattr(v, "account", "")).strip()
+                    for v in vals
+                    if str(getattr(v, "account", "")).strip()
+                )
+            except Exception:
+                pass
+        unique_accounts = sorted(set(accounts))
+        if not unique_accounts:
+            logger.critical("Live-mode check failed: no IBKR account ID found.")
+            return False
+        paper_accts = [acct for acct in unique_accounts if acct.startswith("DU")]
+        if paper_accts:
+            logger.critical("Live-mode check FAILED: DU* paper account(s) detected in live mode: %s", paper_accts)
+            return False
+        return True
+
+    def verify_mode_account(self) -> bool:
+        """Verify connected IBKR port and account ID match self.trading_mode."""
+        if self.trading_mode == "live":
+            return self.verify_live_account()
+        return self.verify_paper_account()
+
+    def assert_mode_matches_account(self) -> None:
+        """Raise RuntimeError if connected IBKR session does not match self.trading_mode."""
+        if not self.verify_mode_account():
+            raise RuntimeError(
+                f"Blocked broker call: IBKR session does not match trading_mode={self.trading_mode!r} (port={self.port})."
             )
 
     def disconnect(self):

@@ -115,6 +115,29 @@ class TestPhase4RebalanceIntegration(unittest.TestCase):
         from jobs import job_data_quality_monitor
         self.assertTrue(callable(job_data_quality_monitor))
 
+    def test_dual_login_mode_resolution(self):
+        import auth
+        with patch.object(auth, "IBKR_USERNAME_PAPER", "lucasableson05"), \
+             patch.object(auth, "IBKR_PASSWORD_PAPER", "paper-pw"), \
+             patch.object(auth, "IBKR_USERNAME_LIVE", "lucasableson06"), \
+             patch.object(auth, "IBKR_PASSWORD_LIVE", "live-pw"):
+            self.assertEqual(auth.resolve_login_mode("lucasableson05", "paper-pw"), (True, "paper"))
+            self.assertEqual(auth.resolve_login_mode("lucasableson06", "live-pw"), (True, "live"))
+            self.assertEqual(auth.resolve_login_mode("lucasableson05", "wrong"), (False, None))
+
+    def test_live_account_verification_and_mode_switch(self):
+        live_client = IBKRClient(trading_mode="live")
+        live_client.ib = MagicMock()
+        live_client.ib.managedAccounts.return_value = ["U1234567"]
+        self.assertTrue(live_client.verify_live_account())
+        live_client.assert_mode_matches_account()
+
+        # DU* paper account must fail in live mode
+        live_client.ib.managedAccounts.return_value = ["DU1234567"]
+        self.assertFalse(live_client.verify_live_account())
+        with self.assertRaises(RuntimeError):
+            live_client.assert_mode_matches_account()
+
 
 if __name__ == "__main__":
     unittest.main()

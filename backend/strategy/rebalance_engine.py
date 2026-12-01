@@ -344,8 +344,17 @@ class RebalanceEngine:
         if get_setting(db, "trader_enabled", "true") != "true":
             raise RuntimeError("Cannot execute rebalance: trading kill switch is disabled")
 
-        # Hard rule: paper trading only, DU* account + paper port required
-        ibkr_client.assert_paper_only()
+        trading_mode = get_setting(db, "trading_mode", "paper")
+        if trading_mode == "live" and get_setting(db, "live_trading_enabled", "false").lower() != "true":
+            raise RuntimeError(
+                "Cannot execute live rebalance: live trading master switch (live_trading_enabled) is OFF."
+            )
+
+        # Verify connected IBKR account & port match trading_mode (DU* for paper, non-DU for live)
+        if hasattr(ibkr_client, "assert_mode_matches_account"):
+            ibkr_client.assert_mode_matches_account()
+        else:
+            ibkr_client.assert_paper_only()
 
         derisk = get_derisk_state(db)
         derisk_level = int(derisk.get("level", 0))

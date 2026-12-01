@@ -20,7 +20,7 @@ from models import (
 )
 from scheduler import create_scheduler, get_next_job_times
 from trader import IBKRClient
-from auth import require_auth, require_admin, validate_credentials, create_access_token, set_auth_cookie, clear_auth_cookie
+from auth import require_auth, require_admin, validate_credentials, resolve_login_mode, create_access_token, set_auth_cookie, clear_auth_cookie
 from security import SecurityHeadersMiddleware, rate_limit_endpoint, get_client_ip
 from pydantic import Field, validator
 from jobs import start_persistent_keepalive, stop_persistent_keepalive, job_manual_scan
@@ -213,6 +213,7 @@ class SettingsBulkUpdate(BaseModel):
     exit_market_linked: Optional[str] = None
     gate_earnings_density: Optional[str] = None
     active_strategy: Optional[str] = None
+    live_trading_enabled: Optional[str] = None
 
 
 def _sync_strategy_settings(db: Session, account_type: str) -> None:
@@ -264,7 +265,8 @@ def _build_margin_upgrade_alert(db: Session, trading_mode: str, account_type: st
 def login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     """Validates admin credentials, issues HttpOnly cookie and Bearer access token."""
     client_ip = get_client_ip(request)
-    if not validate_credentials(body.username, body.password):
+    is_valid, login_mode = resolve_login_mode(body.username, body.password)
+    if not is_valid:
         # Audit log failed authentication attempt
         logger.warning("[SecurityAudit] Failed login attempt for user '%s' from IP %s", body.username, client_ip)
         try:
@@ -282,6 +284,29 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
             status_code=401,
             detail="Invalid username or password",
         )
+
+    current_mode = get_setting(db, "trading_mode", "paper")
+    if login_mode in ("paper", "live") and login_mode != current_mode:
+        set_setting(db, "trading_mode", login_mode)
+        current_mode = login_mode
+        try:
+            db.add(SystemLog(
+                timestamp=datetime.now(timezone.utc),
+                level="INFO",
+                category="auth",
+                message=f"🔄 Dual-login switched trading mode to {login_mode.upper()} for user '{body.username}'.",
+            ))
+            db.commit()
+        except Exception:
+            pass
+        import threading
+        stop_persistent_keepalive()
+        threading.Thread(
+            target=start_persistent_keepalive,
+            args=(login_mode,),
+            daemon=True,
+            name="ibkr-login-mode-keepalive",
+        ).start()
 
     # Issue token and set hardened cookie
     token = create_access_token(body.username, role="admin")
@@ -303,6 +328,7 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
         "access_token": token,
         "token_type": "bearer",
         "role": "admin",
+        "trading_mode": current_mode,
     }
 
 
@@ -1506,12 +1532,14 @@ def get_strategy_status(db: Session = Depends(get_db)):
     engine = RebalanceEngine()
     proposals = engine.list_proposals(db)
     trading_mode = get_setting(db, "trading_mode", "paper")
+    live_trading_enabled = get_setting(db, "live_trading_enabled", "false").lower() == "true"
     rate_info = _get_usd_aud_rate()
     return {
         "active_strategy": active,
         "allowed_strategies": sorted(ALLOWED_STRATEGIES),
-        "paper_only": True,
+        "paper_only": False,
         "trading_mode": trading_mode,
+        "live_trading_enabled": live_trading_enabled,
         "account_currency": "USD",
         "display_currency": "AUD",
         "usd_aud_rate": rate_info.get("rate"),
@@ -1563,11 +1591,12 @@ def preview_rebalance(db: Session = Depends(get_db)):
         proposal = engine.generate_proposal("none", build_live_data_view([], as_of=today)[0], empty_state, as_of=today)
         return {"status": "ok", "proposal": proposal}
 
-    # Fetch account equity/cash & open positions from IBKR (paper-only verified) or DB fallback
+    # Fetch account equity/cash & open positions from IBKR (mode-verified) or DB fallback
+    trading_mode = get_setting(db, "trading_mode", "paper")
     cash = 5400.0
     equity = 5400.0
     positions: dict[str, int] = {}
-    client = IBKRClient(trading_mode="paper")
+    client = IBKRClient(trading_mode=trading_mode)
     if client.connect(retries=1, delay=2):
         try:
             acct = client.get_account_summary() or {}
@@ -1594,13 +1623,23 @@ def preview_rebalance(db: Session = Depends(get_db)):
 
 @app.post("/api/strategy/rebalance/{proposal_id}/approve", dependencies=[Depends(require_admin)])
 def approve_rebalance(proposal_id: str, db: Session = Depends(get_db)):
-    """Approve and execute a pending rebalance proposal on the DU* paper account."""
+    """Approve and execute a pending rebalance proposal on the active paper or live account."""
     from strategy.rebalance_engine import RebalanceEngine
 
+    trading_mode = get_setting(db, "trading_mode", "paper")
+    if trading_mode == "live" and get_setting(db, "live_trading_enabled", "false").lower() != "true":
+        raise HTTPException(
+            status_code=403,
+            detail="Live trading master switch (live_trading_enabled) is OFF. Enable it in Settings first.",
+        )
+
     engine = RebalanceEngine()
-    client = IBKRClient(trading_mode="paper")
+    client = IBKRClient(trading_mode=trading_mode)
     if not client.connect(retries=1, delay=2):
-        raise HTTPException(status_code=503, detail="IBKR paper gateway unavailable or failed DU* verification")
+        raise HTTPException(
+            status_code=503,
+            detail=f"IBKR {trading_mode} gateway unavailable or failed account/port verification",
+        )
     try:
         result = engine.execute_proposal(db, proposal_id, client)
         return {"status": "ok", "proposal": result}

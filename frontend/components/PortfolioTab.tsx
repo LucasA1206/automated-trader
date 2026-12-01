@@ -588,7 +588,9 @@ export default function PortfolioTab({
       <div className="theme-card" style={{ marginBottom: 24 }}>
         <div className="table-header-flex" style={{ marginBottom: 12 }}>
           <div>
-            <h3 className="table-title-bold">Strategy &amp; Monthly Rebalance (Paper Only)</h3>
+            <h3 className="table-title-bold">
+              Strategy &amp; Monthly Rebalance ({tradingMode.toUpperCase()})
+            </h3>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
               Trades execute in USD · AUD shown for local display · Manual approval required before any order
             </div>
