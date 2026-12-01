@@ -1972,6 +1972,24 @@ def job_risk_and_shadow_monitor():
         db.close()
 
 
+def job_data_quality_monitor():
+    """
+    Scheduled 5-minute market-hours monitor (imported by scheduler.py).
+    Runs de-risk ladder + shadow updates, and checks data-quality health.
+    """
+    job_risk_and_shadow_monitor()
+    db = SessionLocal()
+    try:
+        from strategy.data_quality import check_regime_health
+        from strategy.data_layer import compute_regime_status
+        regime_data = compute_regime_status()
+        check_regime_health(db, regime_data)
+    except Exception as exc:
+        logger.debug("[DataQualityMonitor] Check skipped or failed: %s", exc)
+    finally:
+        db.close()
+
+
 def job_weekly_report():
     """
     Scheduled weekly job (default: Saturday 09:00 ET).

@@ -111,6 +111,10 @@ class TestPhase4RebalanceIntegration(unittest.TestCase):
             self.assertGreater(order["shares"], 0)
             self.assertIn(order["action"], ("BUY", "SELL"))
 
+    def test_job_data_quality_monitor_is_importable(self):
+        from jobs import job_data_quality_monitor
+        self.assertTrue(callable(job_data_quality_monitor))
+
 
 if __name__ == "__main__":
     unittest.main()
