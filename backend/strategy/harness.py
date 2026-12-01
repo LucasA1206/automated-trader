@@ -105,6 +105,20 @@ class HarnessEngine:
         total_rebalances = 0
         slip = self.slippage_pct / 100.0
 
+        # Pre-align OHLC arrays to `dates` for O(1) per-bar indexing
+        px_open: dict[str, np.ndarray] = {}
+        px_high: dict[str, np.ndarray] = {}
+        px_low: dict[str, np.ndarray] = {}
+        px_close: dict[str, np.ndarray] = {}
+        for sym, df_s in bars.items():
+            if df_s is None or df_s.empty:
+                continue
+            al = df_s.reindex(dates)
+            px_open[sym] = al["Open"].to_numpy(dtype=float)
+            px_high[sym] = al["High"].to_numpy(dtype=float)
+            px_low[sym] = al["Low"].to_numpy(dtype=float)
+            px_close[sym] = al["Close"].to_numpy(dtype=float)
+
         for i in range(1, len(dates)):
             dt = dates[i]
             sig_idx = i - 1 - self.signal_delay_days
@@ -116,16 +130,17 @@ class HarnessEngine:
             # 1. Check intrabar stops on currently held positions
             for sym in list(positions.keys()):
                 sh = positions[sym]
-                if sh <= 0:
+                if sh <= 0 or sym not in px_low:
                     continue
-                df_s = bars.get(sym)
-                if df_s is None or dt not in df_s.index:
+                op_i = float(px_open[sym][i])
+                hi_i = float(px_high[sym][i])
+                lo_i = float(px_low[sym][i])
+                if math.isnan(lo_i) or math.isnan(op_i) or math.isnan(hi_i):
                     continue
-                row = df_s.loc[dt]
                 res = evaluate_bar_stop_and_target(
-                    bar_open=float(row["Open"]),
-                    bar_high=float(row["High"]),
-                    bar_low=float(row["Low"]),
+                    bar_open=op_i,
+                    bar_high=hi_i,
+                    bar_low=lo_i,
                     stop_price=stop_prices.get(sym),
                     stop_slippage_pct=self.stop_slippage_pct,
                     gap_stop_slippage_pct=self.gap_stop_slippage_pct,
@@ -141,7 +156,9 @@ class HarnessEngine:
                         "shares": sh, "price": res.fill_price, "fees": comm,
                         "pnl": round(pnl, 4), "reason": res.reason,
                     })
-                    del positions[sym], entry_prices[sym], stop_prices[sym]
+                    positions.pop(sym, None)
+                    entry_prices.pop(sym, None)
+                    stop_prices.pop(sym, None)
 
             # 2. Rebalance at dt Open if sig_dt (or dt) is a scheduled rebalance
             if dt in rebalance_dates:
@@ -201,7 +218,9 @@ class HarnessEngine:
                                 "pnl": round(pnl, 4), "reason": "rebalance_trim",
                             })
                             if tgt == 0:
-                                del positions[sym], entry_prices[sym], stop_prices[sym]
+                                positions.pop(sym, None)
+                                entry_prices.pop(sym, None)
+                                stop_prices.pop(sym, None)
                             else:
                                 positions[sym] = tgt
 
@@ -231,16 +250,16 @@ class HarnessEngine:
             # 3. End-of-day equity
             if self.fixed_capital_mode:
                 unrealised = sum(
-                    sh * (float(bars[s].loc[dt, "Close"]) - entry_prices[s])
+                    sh * (float(px_close[s][i]) - entry_prices[s])
                     for s, sh in positions.items()
-                    if s in bars and dt in bars[s].index
+                    if s in px_close and not math.isnan(px_close[s][i])
                 )
                 eq_vals.append(self.initial_capital + realised_pnl_cum + unrealised)
             else:
                 eod_pos = sum(
-                    sh * float(bars[s].loc[dt, "Close"])
+                    sh * float(px_close[s][i])
                     for s, sh in positions.items()
-                    if s in bars and dt in bars[s].index
+                    if s in px_close and not math.isnan(px_close[s][i])
                 )
                 eq_vals.append(cash + eod_pos)
 

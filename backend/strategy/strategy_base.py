@@ -52,10 +52,12 @@ class DataView:
         df = self._bars.get(symbol)
         if df is None or df.empty:
             return pd.DataFrame()
-        sliced = df.loc[df.index <= self._as_of]
-        if lookback is not None and len(sliced) > lookback:
-            return sliced.iloc[-lookback:]
-        return sliced
+        pos = int(df.index.searchsorted(self._as_of, side="right"))
+        if pos <= 0:
+            return df.iloc[0:0]
+        if lookback is not None and pos > lookback:
+            return df.iloc[pos - lookback : pos]
+        return df.iloc[:pos]
 
 
 @runtime_checkable
