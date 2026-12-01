@@ -103,12 +103,12 @@ class TestFeature3DataQuality(unittest.TestCase):
     def test_metric_coverage_0_pct_and_scoring_collapse(self):
         # Single metric drops to 0% coverage, plus achievable weight drops below 75%
         candidates = [
-            {"ticker": "AAPL", "data_gaps": ["revenue_growth", "eps_growth", "fcf_quality", "debt_ratio", "profit_margins", "institutional_own", "beta", "sector_rs"], "effective_max_weight": 60.0},
-            {"ticker": "MSFT", "data_gaps": ["revenue_growth", "eps_growth", "fcf_quality", "debt_ratio", "profit_margins", "institutional_own", "beta", "sector_rs"], "effective_max_weight": 60.0},
+            {"ticker": "AAPL", "data_gaps": ["momentum_rank"], "effective_max_weight": 0.0},
+            {"ticker": "MSFT", "data_gaps": ["momentum_rank"], "effective_max_weight": 0.0},
         ]
         res = check_metric_coverage(self.db, candidates)
         self.assertEqual(res["status"], "critical")
-        self.assertEqual(res["coverage"]["revenue_growth"], 0.0)
+        self.assertEqual(res["coverage"]["momentum_rank"], 0.0)
         self._assert_risk_engine_blocks()
 
     def test_score_distribution_consecutive_collapse(self):

@@ -1,4 +1,4 @@
 #!/bin/sh
 set -e
-python -m unittest backend/tests/test_broker_actions.py backend/tests/test_ibkr_order_cleanup.py -q
+python -m unittest backend/tests/test_broker_actions.py backend/tests/test_ibkr_order_cleanup.py backend/tests/test_phase4_rebalance_integration.py -q
 cd frontend && npm run typecheck
