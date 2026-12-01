@@ -38,6 +38,15 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Benchmark caches, exports & archives
+backend/benchmark/.cache/
+benchmark_results/
+benchmark_results_v2/
+benchmark_results.zip
+benchmark_results_v2.zip
+data_export/*.csv
+data_export/*.parquet
 .idea/
 
 # Graphify cache
