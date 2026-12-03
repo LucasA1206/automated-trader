@@ -2,17 +2,12 @@
 scheduler.py — APScheduler configuration for the systematic trading strategy.
 
 Schedule (all times Eastern, Mon-Fri only):
-  06:30  pre_market_scan  — full pipeline: universe → filter → score → AI → candidates staged
-  09:30  exit_monitor     — check all open positions against exit rules (runs until 16:00)
-  09:30  entry_monitor    — place orders for confirmed candidates (runs until 15:30)
-  15:45  eod_snapshot     — capture daily NetLiquidation snapshot
-
-Exit monitor starts at 09:30 (market open) to catch any gaps or overnight events.
-Entry monitor starts at 09:30 (market open).
+  09:35  monthly_rebalance — monthly S1 Core-6 rebalance (first open NYSE trading day/month)
+  16:15  eod_snapshot      — capture daily NetLiquidation snapshot
+  Sat 09:00 weekly_report  — generate weekly performance report
 """
 
 import logging
-import os
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 import pytz
@@ -28,68 +23,12 @@ def create_scheduler() -> BackgroundScheduler:
     All jobs run in Eastern Time (NYSE market hours).
     """
     from jobs import (
-        job_pre_market_scan,
-        job_entry_monitor,
-        job_exit_monitor,
         job_eod_snapshot,
-        job_data_quality_monitor,
         job_weekly_report,
+        job_monthly_rebalance_preview,
     )
 
     scheduler = BackgroundScheduler(timezone=ET)
-
-    # 06:30 ET Mon-Fri — full pre-market scan
-    # Runs BEFORE market open to identify candidates. No orders placed here.
-    # Started at 06:30 to allow 3 hours before open (scan takes 2+ hours).
-    scheduler.add_job(
-        func=job_pre_market_scan,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour=6,
-            minute=30,
-            timezone=ET,
-        ),
-        id="pre_market_scan",
-        name="Pre-Market Scan (06:30 ET)",
-        replace_existing=True,
-        misfire_grace_time=600,   # 10 min grace — scan is long-running
-        max_instances=1,
-    )
-
-    # 09:30–16:00 ET, every 5 min, Mon-Fri — exit monitor
-    # Starts at market open to catch any immediate exits (gaps, overnight events).
-    scheduler.add_job(
-        func=job_exit_monitor,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour="9-15",
-            minute="*/5",
-            timezone=ET,
-        ),
-        id="exit_monitor",
-        name="Exit Monitor (every 5 min)",
-        replace_existing=True,
-        misfire_grace_time=60,
-        max_instances=1,          # Prevent concurrent runs (idempotent sell guards)
-    )
-
-    # 09:30–15:30 ET, every 5 min, Mon-Fri — entry monitor
-    # Starts at market open.
-    # Stops at 15:30 to avoid entries 30 min before close.
-    scheduler.add_job(
-        func=job_entry_monitor,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour="9-15",
-            minute="*/5",
-            timezone=ET,
-        ),
-        id="entry_monitor",
-        name="Entry Monitor (every 5 min)",
-        replace_existing=True,
-        misfire_grace_time=60,
-        max_instances=1,
-    )
 
     # 16:15 ET Mon-Fri — EOD NetLiquidation snapshot
     # Runs after market close (15 min after the 16:00 ET closing bell).
@@ -107,22 +46,6 @@ def create_scheduler() -> BackgroundScheduler:
         misfire_grace_time=300,
     )
 
-    # 09:30–16:00 ET, every 5 min, Mon-Fri — Data-Quality & Position Reconciliation Monitor
-    scheduler.add_job(
-        func=job_data_quality_monitor,
-        trigger=CronTrigger(
-            day_of_week="mon-fri",
-            hour="9-15",
-            minute="*/5",
-            timezone=ET,
-        ),
-        id="data_quality_monitor",
-        name="Data-Quality & Stop Reconciliation (every 5 min)",
-        replace_existing=True,
-        misfire_grace_time=60,
-        max_instances=1,
-    )
-
     # Weekly Performance Report (default: Saturday 09:00 ET, configurable)
     from strategy.config import get_system_config
     cfg = get_system_config()
@@ -138,6 +61,22 @@ def create_scheduler() -> BackgroundScheduler:
         name="Weekly Performance Report",
         replace_existing=True,
         misfire_grace_time=3600,
+        max_instances=1,
+    )
+
+    # 09:35 ET Mon-Fri — Monthly Strategy Rebalance (runs once per month on first open NYSE trading day)
+    scheduler.add_job(
+        func=job_monthly_rebalance_preview,
+        trigger=CronTrigger(
+            day_of_week="mon-fri",
+            hour=9,
+            minute=35,
+            timezone=ET,
+        ),
+        id="monthly_rebalance",
+        name="Monthly Strategy Rebalance (09:35 ET)",
+        replace_existing=True,
+        misfire_grace_time=600,
         max_instances=1,
     )
 

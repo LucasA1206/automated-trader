@@ -181,14 +181,12 @@ def generate_weekly_report(
         SystemAlert, WeeklyReport,
     )
     from strategy.baselines import get_active_baseline
-    from strategy.derisk_engine import get_derisk_state
-    from strategy.shadow_tracker import compute_shadow_summary
     from strategy.alerting import emit_alert
 
     cfg = _get_cfg(db, config)
     min_bucket = int(cfg.get("weekly_report_min_bucket_trades", 10))
     baseline = get_active_baseline(cfg)
-    derisk = get_derisk_state(db, cfg)
+    derisk = {"level": 0, "label": "Normal", "reason": ""}
 
     end_d = period_end or datetime.now(timezone.utc).date()
     start_d = end_d - timedelta(days=max(1, lookback_days - 1))
@@ -398,8 +396,7 @@ def generate_weekly_report(
         "alert_severity_counts": dict(alert_severity_counts),
     }
 
-    # ── 7. Shadow-Mode Summary (Feature 4) ────────────────────────────────────
-    shadow_summary = compute_shadow_summary(db, cfg)
+    shadow_summary = {}
 
     # ── 7b. Gemini AI Advisory Summary (Phase 3) ──────────────────────────────
     try:

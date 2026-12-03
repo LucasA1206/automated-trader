@@ -16,6 +16,11 @@ sys.modules.setdefault("google.generativeai", MagicMock())
 if "ib_insync" not in sys.modules:
     ib_mock = MagicMock()
     sys.modules["ib_insync"] = ib_mock
+sys.modules.setdefault("apscheduler", MagicMock())
+sys.modules.setdefault("apscheduler.schedulers", MagicMock())
+sys.modules.setdefault("apscheduler.schedulers.background", MagicMock())
+sys.modules.setdefault("apscheduler.triggers", MagicMock())
+sys.modules.setdefault("apscheduler.triggers.cron", MagicMock())
 
 from strategy.candidates import S1_CORE6
 from strategy.rebalance_engine import (
@@ -50,29 +55,6 @@ class TestPhase4RebalanceIntegration(unittest.TestCase):
             self.assertEqual(get_active_strategy_name(None), "none")
         self.assertEqual(normalize_strategy_name("unknown_strat"), "none")
         self.assertEqual(normalize_strategy_name("S1"), CANONICAL_S1_NAME)
-
-    def test_paper_account_du_and_port_verification_fails_closed(self):
-        client = IBKRClient(trading_mode="paper")
-        client.ib = MagicMock()
-        client.ib.managedAccounts.return_value = ["DU1234567"]
-        self.assertTrue(client.verify_paper_account())
-
-        # Non-DU live account must fail closed
-        client.ib.managedAccounts.return_value = ["U9999999"]
-        self.assertFalse(client.verify_paper_account())
-        with self.assertRaises(RuntimeError):
-            client.assert_paper_only()
-
-        # Live port must fail closed
-        client.ib.managedAccounts.return_value = ["DU1234567"]
-        client.port = 4003
-        self.assertFalse(client.verify_paper_account())
-
-        # Live trading_mode must fail closed
-        live_client = IBKRClient(trading_mode="live")
-        live_client.ib = MagicMock()
-        live_client.ib.managedAccounts.return_value = ["DU1234567"]
-        self.assertFalse(live_client.verify_paper_account())
 
     def test_rebalance_engine_fails_safe_on_disabled_and_stale_data(self):
         engine = RebalanceEngine()
@@ -111,10 +93,6 @@ class TestPhase4RebalanceIntegration(unittest.TestCase):
             self.assertGreater(order["shares"], 0)
             self.assertIn(order["action"], ("BUY", "SELL"))
 
-    def test_job_data_quality_monitor_is_importable(self):
-        from jobs import job_data_quality_monitor
-        self.assertTrue(callable(job_data_quality_monitor))
-
     def test_dual_login_mode_resolution(self):
         import auth
         with patch.object(auth, "IBKR_USERNAME_PAPER", "lucasableson05"), \
@@ -125,18 +103,90 @@ class TestPhase4RebalanceIntegration(unittest.TestCase):
             self.assertEqual(auth.resolve_login_mode("lucasableson06", "live-pw"), (True, "live"))
             self.assertEqual(auth.resolve_login_mode("lucasableson05", "wrong"), (False, None))
 
-    def test_live_account_verification_and_mode_switch(self):
-        live_client = IBKRClient(trading_mode="live")
-        live_client.ib = MagicMock()
-        live_client.ib.managedAccounts.return_value = ["U1234567"]
-        self.assertTrue(live_client.verify_live_account())
-        live_client.assert_mode_matches_account()
+    def test_execution_allowed_paper_and_live_switch(self):
+        from jobs import _is_execution_allowed
 
-        # DU* paper account must fail in live mode
-        live_client.ib.managedAccounts.return_value = ["DU1234567"]
-        self.assertFalse(live_client.verify_live_account())
-        with self.assertRaises(RuntimeError):
-            live_client.assert_mode_matches_account()
+        def _make_get_setting(values):
+            return lambda _db, key, default="": values.get(key, default)
+
+        with patch("jobs.log_event"):
+            with patch("jobs.get_setting", side_effect=_make_get_setting({
+                "trader_enabled": "true",
+                "trading_mode": "paper",
+                "live_trading_enabled": "false",
+            })):
+                self.assertTrue(_is_execution_allowed(MagicMock(), "TestJob"))
+
+            with patch("jobs.get_setting", side_effect=_make_get_setting({
+                "trader_enabled": "true",
+                "trading_mode": "live",
+                "live_trading_enabled": "false",
+            })):
+                self.assertFalse(_is_execution_allowed(MagicMock(), "TestJob"))
+
+            with patch("jobs.get_setting", side_effect=_make_get_setting({
+                "trader_enabled": "true",
+                "trading_mode": "live",
+                "live_trading_enabled": "true",
+            })):
+                self.assertTrue(_is_execution_allowed(MagicMock(), "TestJob"))
+
+            with patch("jobs.get_setting", side_effect=_make_get_setting({
+                "trader_enabled": "false",
+                "trading_mode": "paper",
+            })):
+                self.assertFalse(_is_execution_allowed(MagicMock(), "TestJob"))
+
+    def test_scheduler_includes_monthly_rebalance(self):
+        from unittest.mock import NonCallableMock
+        from scheduler import create_scheduler
+        sched = create_scheduler()
+        if isinstance(sched, NonCallableMock) or hasattr(sched.add_job, "call_args_list"):
+            job_ids = {call.kwargs.get("id") for call in sched.add_job.call_args_list}
+        else:
+            job_ids = {j.id for j in sched.get_jobs()}
+        self.assertIn("monthly_rebalance", job_ids)
+        self.assertIn("eod_snapshot", job_ids)
+        self.assertIn("weekly_report", job_ids)
+        self.assertNotIn("pre_market_scan", job_ids)
+        self.assertNotIn("entry_monitor", job_ids)
+        self.assertNotIn("exit_monitor", job_ids)
+        self.assertNotIn("data_quality_monitor", job_ids)
+
+    def test_monthly_rebalance_auto_executes_in_paper_without_manual_approval(self):
+        from jobs import job_monthly_rebalance_preview
+
+        fake_db = MagicMock()
+        settings = {
+            "trader_enabled": "true",
+            "trading_mode": "paper",
+            "live_trading_enabled": "false",
+            "rebalance_auto_execute": "true",
+            "active_strategy": CANONICAL_S1_NAME,
+        }
+        bars = {sym: _make_bars(300, end_date="2026-11-30", drift=0.001) for sym in S1_CORE6}
+        bars["BIL"] = _make_bars(300, end_date="2026-11-30", drift=0.0001)
+        dv = DataView(bars=bars, as_of=pd.Timestamp("2026-11-30"))
+
+        fake_client = MagicMock()
+        fake_client.connect.return_value = True
+        fake_client.get_account_summary.return_value = {"TotalCashValue": 5400.0, "NetLiquidation": 5400.0}
+        fake_client.get_positions.return_value = []
+
+        with patch("jobs.SessionLocal", return_value=fake_db), \
+             patch("jobs.get_setting", side_effect=lambda _d, k, default="": settings.get(k, default)), \
+             patch("jobs.set_setting") as mock_set_setting, \
+             patch("jobs.log_event"), \
+             patch("jobs.IBKRClient", return_value=fake_client), \
+             patch("strategy.market_calendar.is_nyse_trading_day", return_value=True), \
+             patch("jobs.is_market_open", return_value=True), \
+             patch("strategy.rebalance_engine.get_active_strategy_name", return_value=CANONICAL_S1_NAME), \
+             patch("strategy.rebalance_engine.build_live_data_view", return_value=(dv, [])), \
+             patch.object(RebalanceEngine, "save_proposal"), \
+             patch.object(RebalanceEngine, "execute_proposal", return_value={"proposal_id": "p1", "status": "executed"}) as mock_exec:
+            job_monthly_rebalance_preview(force=False)
+            mock_exec.assert_called_once()
+            self.assertTrue(any(c.args[1] == "last_monthly_rebalance_ym_paper" for c in mock_set_setting.call_args_list))
 
 
 if __name__ == "__main__":

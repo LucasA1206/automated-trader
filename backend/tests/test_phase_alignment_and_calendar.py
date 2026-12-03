@@ -24,11 +24,6 @@ from strategy.market_calendar import (
     ET,
 )
 from strategy.data_layer import compute_regime_status, _is_valid_spy_dict
-from strategy.data_quality import (
-    check_regime_inputs,
-    reconcile_positions_and_stops,
-    repair_missing_stops,
-)
 from strategy.data_providers import ProviderChain, MarketDataProvider
 from strategy.universe_filter import _parse_nasdaqtrader_file
 from trader import IBKRClient
@@ -101,34 +96,6 @@ class TestPhaseAlignmentAndCalendar(unittest.TestCase):
         self.assertTrue(res_frac["success"])
         self.assertEqual(res_frac["shares"], 0.84)
 
-    def test_stop_reconciliation_states_and_repair(self):
-        self.db.add(Trade(ticker="CDNA", shares=3.0, buy_price=80.0, stop_price=75.0, status="open", mode="paper"))
-        self.db.add(Trade(ticker="SWKS", shares=0.84, buy_price=90.0, stop_price=85.0, status="open", mode="paper"))
-        self.db.commit()
-
-        mock_ibkr = MagicMock()
-        mock_ibkr.get_positions.return_value = [
-            {"ticker": "CDNA", "shares": 3.0},
-            {"ticker": "SWKS", "shares": 0.84},
-        ]
-
-        # 1. PreSubmitted stop outside hours for CDNA + fractional SWKS -> NOT critical
-        mock_ibkr.get_open_orders.return_value = [
-            {"ticker": "CDNA", "action": "SELL", "order_type": "STP", "total_quantity": 3.0, "status": "PreSubmitted"}
-        ]
-        res_outside = reconcile_positions_and_stops(self.db, mock_ibkr, is_market_open=False)
-        self.assertNotEqual(res_outside["status"], "critical")
-        self.assertEqual(len(res_outside["queued_stops"]), 1)
-        self.assertEqual(len(res_outside["fractional_unprotected"]), 1)
-
-        # 2. Missing stop for CDNA during market hours -> CRITICAL, then repair places GTC stop
-        mock_ibkr.get_open_orders.return_value = []
-        mock_ibkr.place_stop_order.return_value = {"success": True, "order_id": "777"}
-        repaired = repair_missing_stops(self.db, mock_ibkr, is_market_open=True)
-        self.assertEqual(len(repaired["repaired"]), 1)
-        self.assertEqual(repaired["repaired"][0]["ticker"], "CDNA")
-        mock_ibkr.place_stop_order.assert_called_once_with("CDNA", 3, 75.0)
-
     def test_regime_none_sma200_never_says_below_200sma(self):
         bad_spy = {"price": 500.0, "sma_50": 495.0, "sma_200": None, "above_sma_200": False, "day_return_pct": -0.3}
         self.assertFalse(_is_valid_spy_dict(bad_spy))
@@ -137,12 +104,9 @@ class TestPhaseAlignmentAndCalendar(unittest.TestCase):
         self.assertFalse(reg["is_valid"])
         self.assertNotIn("BELOW 200SMA", reg["details"])
 
-        # Valid regime passes check_regime_inputs (key alignment: spy_sma_200)
         good_spy = {"price": 500.0, "sma_50": 495.0, "sma_200": 480.0, "above_sma_200": True, "day_return_pct": 0.3, "source": "SPY"}
         reg_ok = compute_regime_status(spy=good_spy, vix={"current": 16.0, "prev_1d": 16.0, "prev_3d": 15.8, "spike_3d_pct": 1.2})
         self.assertEqual(reg_ok["regime"], "risk_on")
-        dq_res = check_regime_inputs(self.db, reg_ok, is_market_open=True)
-        self.assertEqual(dq_res["status"], "ok")
 
     def test_universe_filters_note_suffixes(self):
         sample_file = "\n".join([

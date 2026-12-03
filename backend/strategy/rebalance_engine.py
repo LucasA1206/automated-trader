@@ -329,7 +329,6 @@ class RebalanceEngine:
 
     def execute_proposal(self, db, proposal_id: str, ibkr_client) -> dict:
         from database import get_setting, log_event
-        from strategy.derisk_engine import get_derisk_state
 
         p = self.get_proposal(db, proposal_id)
         if not p:
@@ -356,23 +355,11 @@ class RebalanceEngine:
         else:
             ibkr_client.assert_paper_only()
 
-        derisk = get_derisk_state(db)
-        derisk_level = int(derisk.get("level", 0))
-
         results: list[dict] = []
         for order in p.get("orders", []):
             action = order["action"]
             ticker = order["ticker"]
             shares = int(order["shares"])
-            if action == "BUY" and derisk_level >= 2:
-                results.append({
-                    "ticker": ticker,
-                    "action": action,
-                    "success": False,
-                    "blocked": True,
-                    "reason": f"De-risk Level {derisk_level} blocks new BUY orders",
-                })
-                continue
             if action == "SELL":
                 res = ibkr_client.place_sell_order(ticker, shares)
             else:

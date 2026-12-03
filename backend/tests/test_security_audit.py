@@ -99,9 +99,6 @@ class TestSecurityHardening(unittest.TestCase):
         viewer_token = auth.create_access_token("viewer", role="viewer")
         headers = {"Authorization": f"Bearer {viewer_token}"}
         endpoints = [
-            ("/api/entry-monitor", None),
-            ("/api/candidates/retry-buy", None),
-            ("/api/scan/stop", None),
             ("/api/sell-all", None),
             ("/api/sell-all-ibkr", None),
             ("/api/sell-stock", {"ticker": "AAPL"}),

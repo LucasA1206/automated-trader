@@ -16,6 +16,8 @@ export default function SettingsTab({ onModeChange, authFetch }: Props) {
   // Master Automation Controls
   const [automatedTrading, setAutomatedTrading] = useState(true);
   const [liveTradingEnabled, setLiveTradingEnabled] = useState(false);
+  const [activeStrategy, setActiveStrategy] = useState<string>('none');
+  const [rebalanceAutoExecute, setRebalanceAutoExecute] = useState(true);
   const [dailyAiAnalysis, setDailyAiAnalysis] = useState(true);
 
   // Intraday Entry Guardrails
@@ -61,6 +63,12 @@ export default function SettingsTab({ onModeChange, authFetch }: Props) {
         }
         if (data.live_trading_enabled !== undefined) {
           setLiveTradingEnabled(data.live_trading_enabled === 'true');
+        }
+        if (data.active_strategy !== undefined) {
+          setActiveStrategy(data.active_strategy);
+        }
+        if (data.rebalance_auto_execute !== undefined) {
+          setRebalanceAutoExecute(data.rebalance_auto_execute === 'true');
         }
         if (data.scan_enabled !== undefined) {
           setDailyAiAnalysis(data.scan_enabled === 'true');
@@ -117,6 +125,8 @@ export default function SettingsTab({ onModeChange, authFetch }: Props) {
           trading_mode: accountType,
           trader_enabled: automatedTrading ? 'true' : 'false',
           live_trading_enabled: liveTradingEnabled ? 'true' : 'false',
+          active_strategy: activeStrategy,
+          rebalance_auto_execute: rebalanceAutoExecute ? 'true' : 'false',
           scan_enabled: dailyAiAnalysis ? 'true' : 'false',
           entry_vwap_required: vwapConfirmation ? 'true' : 'false',
           entry_min_rel_vol: cleanRelVol,
@@ -333,6 +343,49 @@ export default function SettingsTab({ onModeChange, authFetch }: Props) {
                   type="checkbox"
                   checked={liveTradingEnabled}
                   onChange={(e) => setLiveTradingEnabled(e.target.checked)}
+                />
+                <span className="toggle-slider" />
+              </label>
+            </div>
+
+            <div className="setting-toggle-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+              <div>
+                <div className="setting-row-title">Active strategy</div>
+                <div className="setting-row-desc">
+                  Select which strategy runs automatically and save to persist it.
+                </div>
+              </div>
+              <select
+                value={activeStrategy}
+                onChange={(e) => setActiveStrategy(e.target.value)}
+                aria-label="Active strategy"
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border)',
+                  background: '#ffffff',
+                  color: '#0f172a',
+                  fontSize: 13,
+                  fontWeight: 600,
+                }}
+              >
+                <option value="none">none (disabled)</option>
+                <option value="S1_sma8m_vol6_inverse_vol_core6">S1_sma8m_vol6_inverse_vol_core6 (Monthly Core-6 Dual Momentum)</option>
+              </select>
+            </div>
+
+            <div className="setting-toggle-row">
+              <div>
+                <div className="setting-row-title">Auto-execute monthly rebalance</div>
+                <div className="setting-row-desc">
+                  Automatically place buy/sell rebalance orders without manual approval.
+                </div>
+              </div>
+              <label className="toggle-switch">
+                <input
+                  type="checkbox"
+                  checked={rebalanceAutoExecute}
+                  onChange={(e) => setRebalanceAutoExecute(e.target.checked)}
                 />
                 <span className="toggle-slider" />
               </label>

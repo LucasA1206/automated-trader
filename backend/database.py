@@ -177,6 +177,8 @@ def init_db():
             "max_positions": "8",              # max concurrent positions (updated to 8)
             "scan_enabled": "true",            # pause/resume auto scanning
             "trader_enabled": "true",          # Master switch
+            "live_trading_enabled": "false",   # Live trading master switch (must be explicitly enabled)
+            "rebalance_auto_execute": "true",  # Auto-execute monthly rebalance proposals without manual approval
             "margin_upgrade_alerted": "false",
             "entry_macd_check": "false",       # Intraday MACD turning check (false = loosened/disabled)
             "entry_min_rel_vol": "0.4",        # Minimum relative volume for entry (0.4x)

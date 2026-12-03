@@ -132,36 +132,11 @@ def _finnhub_rate_check() -> None:
 
 
 def _finnhub_get(url: str, timeout: int = 10) -> requests.Response:
-    """Rate-limited Finnhub GET request with API health latency/error tracking."""
+    """Rate-limited Finnhub GET request."""
     _finnhub_rate_check()
-    t0 = time.monotonic()
-    rate_limited = False
-    try:
-        resp = _session.get(url, timeout=timeout)
-        latency_ms = (time.monotonic() - t0) * 1000.0
-        if resp.status_code == 429:
-            rate_limited = True
-        resp.raise_for_status()
-        try:
-            from strategy.data_quality import api_health_tracker
-            api_health_tracker.record_call("finnhub", success=True, latency_ms=latency_ms)
-        except Exception:
-            pass
-        return resp
-    except Exception as exc:
-        latency_ms = (time.monotonic() - t0) * 1000.0
-        try:
-            from strategy.data_quality import api_health_tracker
-            api_health_tracker.record_call(
-                "finnhub",
-                success=False,
-                latency_ms=latency_ms,
-                rate_limited=rate_limited or ("429" in str(exc)),
-                error=str(exc),
-            )
-        except Exception:
-            pass
-        raise
+    resp = _session.get(url, timeout=timeout)
+    resp.raise_for_status()
+    return resp
 
 
 def _get_finnhub_api_key():

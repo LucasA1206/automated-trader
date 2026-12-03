@@ -15,15 +15,14 @@ from sqlalchemy.orm import Session
 from database import get_db, init_db, get_setting, set_setting, SessionLocal
 from models import (
     Trade, SystemLog, Setting, AIPick, AccountSnapshot,
-    ScanResult, TradeJournalEntry, SystemAlert,
-    DeRiskState, DeRiskEvent, WeeklyReport,
+    ScanResult, TradeJournalEntry, WeeklyReport,
 )
 from scheduler import create_scheduler, get_next_job_times
 from trader import IBKRClient
 from auth import require_auth, require_admin, validate_credentials, resolve_login_mode, create_access_token, set_auth_cookie, clear_auth_cookie
 from security import SecurityHeadersMiddleware, rate_limit_endpoint, get_client_ip
 from pydantic import Field, validator
-from jobs import start_persistent_keepalive, stop_persistent_keepalive, job_manual_scan
+from jobs import start_persistent_keepalive, stop_persistent_keepalive
 
 # ─── Logging ───────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -214,6 +213,7 @@ class SettingsBulkUpdate(BaseModel):
     gate_earnings_density: Optional[str] = None
     active_strategy: Optional[str] = None
     live_trading_enabled: Optional[str] = None
+    rebalance_auto_execute: Optional[str] = None
 
 
 def _sync_strategy_settings(db: Session, account_type: str) -> None:
@@ -683,79 +683,6 @@ def get_ai_analysis(limit: int = 30, db: Session = Depends(get_db)):
     return {"days": days, "total_days": len(days)}
 
 
-# ─── Strategy: Risk State ──────────────────────────────────────────────────
-@app.get("/api/risk-state", dependencies=[Depends(require_auth)])
-def get_risk_state(db: Session = Depends(get_db)):
-    """
-    Returns the current portfolio risk state: heat, drawdown, circuit breaker status.
-    """
-    trading_mode = get_setting(db, "trading_mode", "paper")
-    try:
-        client = IBKRClient(trading_mode=trading_mode)
-        connected = client.connect(retries=2, delay=3)
-        if not connected:
-            return {"error": "Cannot connect to IB Gateway", "available": False}
-        account = client.get_account_summary()
-        client.disconnect()
-        equity = account.get("NetLiquidation", 0)
-    except Exception as exc:
-        return {"error": str(exc), "available": False}
-
-    from strategy.risk_engine import get_risk_engine
-    open_trades = db.query(Trade).filter(Trade.status.in_(["open", "sold_half"])).all()
-    open_positions = [
-        {"buy_price": t.buy_price, "stop_price": t.stop_price, "shares": t.shares,
-         "status": t.status, "sector": getattr(t, "sector", "Unknown") or "Unknown"}
-        for t in open_trades
-    ]
-    from jobs import _get_peak_equity, _compute_weekly_pnl_pct
-    peak_equity = _get_peak_equity(db)
-    weekly_pnl = _compute_weekly_pnl_pct(db, equity)
-
-    from strategy.data_layer import compute_regime_status
-    regime_data = compute_regime_status()
-    regime = regime_data["regime"] if regime_data else "unknown"
-
-    risk_engine = get_risk_engine()
-    state = risk_engine.get_state_summary(
-        account_equity=equity,
-        peak_equity=peak_equity,
-        open_positions=open_positions,
-        daily_pnl_pct=0.0,
-        weekly_pnl_pct=weekly_pnl,
-        regime=regime,
-    )
-    return {"available": True, **state}
-
-
-# ─── Strategy: Pending Candidates & Manual Buy Round ───────────────────────
-@app.get("/api/candidates", dependencies=[Depends(require_auth)])
-def get_pending_candidates(db: Session = Depends(get_db)):
-    """Returns the candidates staged by today's scan, awaiting intraday entry confirmation."""
-    from jobs import _pending_candidates, _scan_date_today, _strip_df, ensure_pending_candidates_loaded
-    ensure_pending_candidates_loaded(db)
-    candidates = [_strip_df(c) for c in _pending_candidates]
-    return {
-        "scan_date": _scan_date_today.isoformat() if _scan_date_today else None,
-        "count": len(candidates),
-        "candidates": candidates,
-    }
-
-
-@app.post("/api/entry-monitor", dependencies=[Depends(require_admin)])
-@app.post("/api/candidates/retry-buy", dependencies=[Depends(require_admin)])
-def trigger_entry_monitor(force: bool = Query(False)):
-    """
-    Manually triggers an entry monitor cycle for all pending/staged candidates.
-    Reloads candidates from today's scan if needed, and evaluates buy conditions.
-    If force=True, evaluates buy conditions even outside normal entry window.
-    """
-    from jobs import job_manual_entry_monitor
-    result = job_manual_entry_monitor(force=force)
-    return result
-
-
-
 # ─── System Logs ───────────────────────────────────────────────────────────
 @app.get("/api/logs", dependencies=[Depends(require_auth)])
 def get_logs(
@@ -793,9 +720,15 @@ def get_logs(
 @app.get("/api/settings", dependencies=[Depends(require_auth)])
 def get_settings(db: Session = Depends(get_db)):
     """Returns all user-configurable settings."""
+    from strategy.rebalance_engine import get_active_strategy_name
     settings = {s.key: s.value for s in db.query(Setting).all()}
     settings["account_type"] = _normalize_account_type(settings.get("account_type"))
     settings["paper_strategy"] = _normalize_paper_strategy(settings.get("paper_strategy"), settings.get("account_type"))
+    settings["active_strategy"] = get_active_strategy_name(db)
+    if "rebalance_auto_execute" not in settings:
+        settings["rebalance_auto_execute"] = "true"
+    if "live_trading_enabled" not in settings:
+        settings["live_trading_enabled"] = "false"
     if "daily_budget_pct" not in settings:
         settings["daily_budget_pct"] = "100"
     if "max_positions" not in settings:
@@ -820,6 +753,15 @@ def update_settings(body: SettingsBulkUpdate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="account_type must be 'trading_cash' or 'investment_cash'")
     if "paper_strategy" in updates and updates["paper_strategy"] not in ("cash", "margin"):
         raise HTTPException(status_code=400, detail="paper_strategy must be 'cash' or 'margin'")
+    if "active_strategy" in updates:
+        from strategy.rebalance_engine import ALLOWED_STRATEGIES, normalize_strategy_name
+        raw_strat = str(updates["active_strategy"]).strip()
+        if raw_strat not in ALLOWED_STRATEGIES and raw_strat != "S1":
+            raise HTTPException(
+                status_code=400,
+                detail=f"active_strategy must be one of {sorted(ALLOWED_STRATEGIES)}",
+            )
+        updates["active_strategy"] = normalize_strategy_name(raw_strat)
 
     for key, value in updates.items():
         set_setting(db, key, str(value))
@@ -856,45 +798,6 @@ def update_settings(body: SettingsBulkUpdate, db: Session = Depends(get_db)):
 
 
 # ─── Manual Triggers ───────────────────────────────────────────────────────
-@app.post("/api/scan", dependencies=[Depends(require_admin)])
-def trigger_scan(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    """Manually triggers the morning scan & buy job in the background.
-
-    The AI scan runs immediately regardless of the time of day.
-    If the market is currently open, buy orders are placed right away.
-    If the market is closed, buy orders are queued and will be placed
-    automatically when NYSE opens next (09:30 ET, next weekday).
-    """
-    from jobs import job_manual_scan_with_deferred_buy, is_market_open
-    market_open = is_market_open()
-    background_tasks.add_task(job_manual_scan_with_deferred_buy)
-    if market_open:
-        return {
-            "status": "triggered",
-            "message": "Market scan started — buy orders will be placed immediately (market is open).",
-            "deferred": False,
-        }
-    return {
-        "status": "triggered",
-        "message": (
-            "Market scan started — the AI scan will run now, but buy orders are deferred "
-            "until market open (09:30 ET next weekday)."
-        ),
-        "deferred": True,
-    }
-
-@app.get("/api/scan/status", dependencies=[Depends(require_auth)])
-def get_scan_status():
-    from jobs import _scan_running
-    return {"running": _scan_running}
-
-@app.post("/api/scan/stop", dependencies=[Depends(require_admin)])
-def stop_scan():
-    from jobs import _scan_cancel_event
-    _scan_cancel_event.set()
-    return {"status": "stopping", "message": "Scan cancellation requested."}
-
-
 @app.post("/api/sell-all", dependencies=[Depends(require_admin)])
 def trigger_sell(background_tasks: BackgroundTasks):
     """Manually trigger the exit monitor immediately (checks all exit conditions)."""
@@ -1274,201 +1177,6 @@ def get_alpha_analysis(db: Session = Depends(get_db)):
     }
 
 
-@app.get("/api/performance/shadow-report", dependencies=[Depends(require_auth)])
-def get_shadow_report(db: Session = Depends(get_db)):
-    """
-    Returns comparative evaluation of shadow-mode gates:
-      - How many trades would have been blocked under enforcement
-      - P&L of trades that passed vs would-be-blocked trades
-      - Effectiveness recommendations
-    """
-    from strategy.config import get_system_config
-    cfg = get_system_config(db)
-
-    # All closed trades with confirmation/tier info
-    closed_trades = db.query(Trade).filter(Trade.status == "closed").all()
-
-    # Intraday confirmation analysis
-    unconfirmed_trades = [t for t in closed_trades if t.intraday_confirmed_at_entry is False]
-    confirmed_trades = [t for t in closed_trades if t.intraday_confirmed_at_entry is not False]
-
-    def _calc_stats(subset):
-        if not subset:
-            return {"count": 0, "win_rate_pct": 0.0, "total_pnl": 0.0, "avg_pnl_pct": 0.0}
-        n = len(subset)
-        wins = sum(1 for t in subset if (t.pnl or 0) > 0)
-        pnl = sum((t.pnl or 0) for t in subset)
-        avg_ret = sum((t.pnl_pct or 0) for t in subset) / n
-        return {
-            "count": n,
-            "win_rate_pct": round(wins / n * 100.0, 1),
-            "total_pnl": round(pnl, 2),
-            "avg_pnl_pct": round(avg_ret, 2),
-        }
-
-    from strategy.shadow_tracker import compute_shadow_summary
-    tracker_summary = compute_shadow_summary(db, cfg)
-
-    return {
-        "active_modes": {
-            "intraday_confirmation": cfg.get("gate_intraday_confirmation", "shadow"),
-            "gap_down_veto": cfg.get("gate_gap_down_veto", "shadow"),
-            "exposure_tiers": cfg.get("gate_exposure_tiers", "shadow"),
-            "sector_leadership": cfg.get("gate_sector_leadership", "shadow"),
-            "beta_aware_sizing": cfg.get("sizing_beta_aware", "shadow"),
-            "market_linked_exits": cfg.get("exit_market_linked", "shadow"),
-            "earnings_density": cfg.get("gate_earnings_density", "shadow"),
-        },
-        "intraday_gate_impact": {
-            "unconfirmed_trades_taken_in_shadow": _calc_stats(unconfirmed_trades),
-            "confirmed_trades": _calc_stats(confirmed_trades),
-            "net_pnl_prevented_if_enforced": round(-sum((t.pnl or 0) for t in unconfirmed_trades), 2),
-        },
-        "tier_impact": {
-            "tier_a": _calc_stats([t for t in closed_trades if (t.market_tier_at_entry or "A") == "A"]),
-            "tier_b": _calc_stats([t for t in closed_trades if (t.market_tier_at_entry or "A") == "B"]),
-        },
-        "shadow_tracker": tracker_summary,
-    }
-
-
-# ─── Self-Monitoring & Data Health Endpoints (Feature 3) ──────────────────
-
-@app.get("/api/monitoring/alerts", dependencies=[Depends(require_auth)])
-def get_monitoring_alerts(
-    severity: Optional[str] = None,
-    acknowledged: Optional[bool] = None,
-    limit: int = Query(50, ge=1, le=200),
-    db: Session = Depends(get_db),
-):
-    """Returns alert history with optional severity and acknowledged filters."""
-    q = db.query(SystemAlert)
-    if severity:
-        q = q.filter(SystemAlert.severity == severity.lower())
-    if acknowledged is not None:
-        q = q.filter(SystemAlert.acknowledged == acknowledged)
-    rows = q.order_by(SystemAlert.created_at.desc()).limit(limit).all()
-    return {
-        "alerts": [
-            {
-                "id": a.id,
-                "alert_key": a.alert_key,
-                "severity": a.severity,
-                "category": a.category,
-                "title": a.title,
-                "message": a.message,
-                "acknowledged": a.acknowledged,
-                "acknowledged_by": a.acknowledged_by,
-                "acknowledged_at": a.acknowledged_at.isoformat() if a.acknowledged_at else None,
-                "resolved": a.resolved,
-                "resolved_at": a.resolved_at.isoformat() if a.resolved_at else None,
-                "created_at": a.created_at.isoformat() if a.created_at else None,
-            }
-            for a in rows
-        ]
-    }
-
-
-@app.post("/api/monitoring/alerts/{alert_id}/acknowledge")
-def ack_monitoring_alert(
-    alert_id: int,
-    user: dict = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    """Acknowledge a monitoring alert (admin only). Lifts critical pause if no other critical alerts remain."""
-    from strategy.alerting import acknowledge_alert
-    res = acknowledge_alert(db, alert_id, username=user.get("sub", "admin"))
-    if res is None:
-        raise HTTPException(status_code=404, detail="Alert not found")
-    return res
-
-
-# ─── Automatic De-Risking Ladder Endpoints (Feature 1) ────────────────────
-
-class DeEscalateRequest(BaseModel):
-    target_level: int = Field(..., ge=0, le=2)
-    reason: str = Field(default="Operator manual review confirmed", max_length=300)
-
-
-@app.get("/api/risk/derisk-status", dependencies=[Depends(require_auth)])
-def get_derisk_status(db: Session = Depends(get_db)):
-    """
-    Returns current de-risk ladder state, active baseline metadata, live metrics,
-    and transition audit history.
-    """
-    from strategy.config import get_system_config
-    from strategy.baselines import get_active_baseline
-    from strategy.derisk_engine import get_derisk_state, compute_live_performance_metrics
-    from jobs import _get_peak_equity, _compute_weekly_pnl_pct
-
-    cfg = get_system_config(db)
-    baseline = get_active_baseline(cfg)
-    state = get_derisk_state(db, cfg)
-
-    latest_snap = db.query(AccountSnapshot).order_by(AccountSnapshot.date.desc()).first()
-    peak_eq = _get_peak_equity(db)
-    curr_eq = float(latest_snap.net_liq_usd) if latest_snap else peak_eq
-    weekly_pnl = _compute_weekly_pnl_pct(db, curr_eq)
-
-    live_metrics = compute_live_performance_metrics(
-        db=db,
-        account_equity=curr_eq,
-        peak_equity=peak_eq,
-        daily_pnl_pct=0.0,
-        weekly_pnl_pct=weekly_pnl,
-        min_sample_trades=int(cfg.get("derisk_min_sample_trades", 20)),
-    )
-
-    events = (
-        db.query(DeRiskEvent)
-        .order_by(DeRiskEvent.created_at.desc())
-        .limit(25)
-        .all()
-    )
-
-    return {
-        "state": state,
-        "baseline": baseline,
-        "live_metrics": live_metrics,
-        "events": [
-            {
-                "id": e.id,
-                "from_level": e.from_level,
-                "to_level": e.to_level,
-                "action_type": e.action_type,
-                "trigger": e.trigger,
-                "details": e.details,
-                "actor": e.actor,
-                "created_at": e.created_at.isoformat() if e.created_at else None,
-            }
-            for e in events
-        ],
-    }
-
-
-@app.post("/api/risk/de-escalate")
-def post_derisk_deescalate(
-    body: DeEscalateRequest,
-    user: dict = Depends(require_admin),
-    db: Session = Depends(get_db),
-):
-    """
-    Manually de-escalate the de-risk ladder (admin confirmation required).
-    De-escalation is never automatic.
-    """
-    from strategy.derisk_engine import manual_deescalate
-    try:
-        updated = manual_deescalate(
-            db=db,
-            target_level=body.target_level,
-            username=user.get("sub", "admin"),
-            reason=body.reason,
-        )
-        return {"status": "ok", "state": updated}
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
 # ─── Weekly Performance Reports Endpoints (Feature 2) ─────────────────────
 
 @app.get("/api/monitoring/weekly-reports", dependencies=[Depends(require_auth)])
@@ -1533,6 +1241,7 @@ def get_strategy_status(db: Session = Depends(get_db)):
     proposals = engine.list_proposals(db)
     trading_mode = get_setting(db, "trading_mode", "paper")
     live_trading_enabled = get_setting(db, "live_trading_enabled", "false").lower() == "true"
+    rebalance_auto_execute = get_setting(db, "rebalance_auto_execute", "true").lower() == "true"
     rate_info = _get_usd_aud_rate()
     return {
         "active_strategy": active,
@@ -1540,6 +1249,7 @@ def get_strategy_status(db: Session = Depends(get_db)):
         "paper_only": False,
         "trading_mode": trading_mode,
         "live_trading_enabled": live_trading_enabled,
+        "rebalance_auto_execute": rebalance_auto_execute,
         "account_currency": "USD",
         "display_currency": "AUD",
         "usd_aud_rate": rate_info.get("rate"),
