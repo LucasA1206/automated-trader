@@ -1288,6 +1288,7 @@ def preview_rebalance(db: Session = Depends(get_db)):
         RebalanceEngine,
         build_live_data_view,
         get_active_strategy_name,
+        record_rebalance_to_ai_analysis,
         required_symbols_for_strategy,
     )
     from strategy.strategy_base import PortfolioState
@@ -1328,6 +1329,7 @@ def preview_rebalance(db: Session = Depends(get_db)):
     data_view, _ = build_live_data_view(required_symbols_for_strategy(active), as_of=today)
     proposal = engine.generate_proposal(active, data_view, state, as_of=today)
     engine.save_proposal(db, proposal)
+    record_rebalance_to_ai_analysis(db, proposal, data_view, state)
     return {"status": "ok", "proposal": proposal}
 
 

@@ -35,7 +35,9 @@ from trader import IBKRClient
 
 def _make_bars(n: int = 300, end_date: str = "2026-11-30", drift: float = 0.0005) -> pd.DataFrame:
     dates = pd.bdate_range(end=end_date, periods=n)
-    closes = 100.0 * np.exp(np.cumsum(np.full(n, drift)))
+    rng = np.random.default_rng(42)
+    rets = drift + rng.normal(0.0, 0.005, size=n)
+    closes = 100.0 * np.exp(np.cumsum(rets))
     return pd.DataFrame(
         {
             "Open": closes * 0.998,
@@ -183,10 +185,50 @@ class TestPhase4RebalanceIntegration(unittest.TestCase):
              patch("strategy.rebalance_engine.get_active_strategy_name", return_value=CANONICAL_S1_NAME), \
              patch("strategy.rebalance_engine.build_live_data_view", return_value=(dv, [])), \
              patch.object(RebalanceEngine, "save_proposal"), \
+             patch("strategy.rebalance_engine.record_rebalance_to_ai_analysis"), \
              patch.object(RebalanceEngine, "execute_proposal", return_value={"proposal_id": "p1", "status": "executed"}) as mock_exec:
             job_monthly_rebalance_preview(force=False)
             mock_exec.assert_called_once()
             self.assertTrue(any(c.args[1] == "last_monthly_rebalance_ym_paper" for c in mock_set_setting.call_args_list))
+
+    def test_record_rebalance_to_ai_analysis_logs_bought_and_not_bought(self):
+        import json
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from database import Base
+        from models import AIPick, ScanResult
+        from strategy.rebalance_engine import record_rebalance_to_ai_analysis
+
+        engine_sql = create_engine("sqlite:///:memory:")
+        Base.metadata.create_all(bind=engine_sql)
+        Session = sessionmaker(bind=engine_sql)
+        db = Session()
+        try:
+            as_of = date(2026, 12, 4)
+            bars = {sym: _make_bars(300, end_date="2026-12-04", drift=0.001) for sym in S1_CORE6}
+            # Make DBC downtrend so it is NOT bought
+            bars["DBC"] = _make_bars(300, end_date="2026-12-04", drift=-0.001)
+            bars["BIL"] = _make_bars(300, end_date="2026-12-04", drift=0.0001)
+            dv = DataView(bars=bars, as_of=pd.Timestamp(as_of))
+            state = PortfolioState(as_of=as_of, cash=5400.0, equity=5400.0)
+            reb = RebalanceEngine()
+            prop = reb.generate_proposal(CANONICAL_S1_NAME, dv, state, as_of=as_of)
+
+            record_rebalance_to_ai_analysis(db, prop, dv, state)
+
+            sr = db.query(ScanResult).filter(ScanResult.scan_date == as_of).first()
+            self.assertIsNotNone(sr)
+            cands = {c["ticker"]: c for c in json.loads(sr.candidates_json)}
+            self.assertEqual(set(cands.keys()), set(S1_CORE6))
+            self.assertFalse(cands["DBC"]["proceed"])
+            self.assertEqual(cands["DBC"]["final_decision"], "NOT BOUGHT")
+            self.assertIn("SMA", cands["DBC"]["entry_notes"])
+
+            picks = db.query(AIPick).filter(AIPick.scan_date == as_of).all()
+            self.assertGreater(len(picks), 0)
+            self.assertNotIn("DBC", {p.ticker for p in picks})
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":

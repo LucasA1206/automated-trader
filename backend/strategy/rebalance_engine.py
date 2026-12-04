@@ -371,5 +371,174 @@ class RebalanceEngine:
         p["resolved_at"] = datetime.now(timezone.utc).isoformat()
         p["execution_results"] = results
         self.save_proposal(db, p)
+        try:
+            from models import ScanResult
+            as_of_d = date.fromisoformat(p["as_of"])
+            sr = db.query(ScanResult).filter(ScanResult.scan_date == as_of_d).order_by(ScanResult.id.desc()).first()
+            if sr is not None:
+                sr.action_taken = "trade" if all_ok else "partial_trade"
+                db.commit()
+        except Exception:
+            pass
         log_event(db, "rebalance", f"Executed proposal {proposal_id} ({p['status']}): {len(results)} order(s)")
         return p
+
+
+def record_rebalance_to_ai_analysis(
+    db,
+    proposal: dict,
+    data_view: DataView,
+    portfolio_state: PortfolioState,
+) -> None:
+    """
+    Persist every asset considered (bought, held, sold, or not bought) from a
+    rebalance proposal into ScanResult & AIPick so the AI Stock Analysis tab
+    shows what is being bought, why, and why other candidates were not bought.
+    """
+    from models import AIPick, ScanResult
+    from strategy.candidates import _ewma_vol, _ret_over
+
+    as_of_str = proposal.get("as_of")
+    as_of_d = date.fromisoformat(as_of_str) if as_of_str else portfolio_state.as_of
+    strategy_name = proposal.get("strategy_name", "none")
+    orders_by_ticker = {o["ticker"]: o for o in proposal.get("orders", [])}
+    target_weights = proposal.get("target_weights", {})
+
+    bil_hist = data_view.history("BIL")
+    bil_r12 = _ret_over(bil_hist["Close"], 252) if not bil_hist.empty else 0.0
+    bil_r12 = bil_r12 if bil_r12 is not None else 0.0
+
+    universe = list(dict.fromkeys(list(S1_CORE6) + list(portfolio_state.positions.keys()) + list(orders_by_ticker.keys())))
+    candidates_payload: list[dict] = []
+    picks_to_save: list[dict] = []
+
+    for sym in universe:
+        if sym == "BIL":
+            continue
+        hist = data_view.history(sym)
+        px = float(hist["Close"].iloc[-1]) if not hist.empty else None
+        sma168 = float(hist["Close"].iloc[-168:].mean()) if len(hist) >= 168 else None
+        r3 = _ret_over(hist["Close"], 63) if not hist.empty else None
+        r6 = _ret_over(hist["Close"], 126) if not hist.empty else None
+        r12 = _ret_over(hist["Close"], 252) if not hist.empty else None
+        vol = _ewma_vol(hist["Close"], span=20) if not hist.empty else None
+
+        order = orders_by_ticker.get(sym)
+        cur_sh = int(portfolio_state.positions.get(sym, 0))
+        tgt_w = float(target_weights.get(sym, 0.0))
+
+        reasons_fail: list[str] = []
+        if px is None or sma168 is None or r12 is None:
+            reasons_fail.append("Insufficient or missing price history")
+        else:
+            if px <= sma168:
+                reasons_fail.append(f"Close ${px:.2f} <= 8m SMA ${sma168:.2f}")
+            if r12 <= bil_r12:
+                reasons_fail.append(f"12m return {r12*100:+.1f}% <= BIL {bil_r12*100:+.1f}%")
+
+        if order and order["action"] == "BUY":
+            proceed = True
+            decision = f"BUY {order['shares']} shares (${order['est_notional']:.2f})"
+            entry_notes = (
+                f"Buying {order['shares']} share(s) of {sym} at ~${order['est_price']:.2f} "
+                f"(target weight {tgt_w*100:.1f}%): passed 8m SMA (${px:.2f} > ${sma168:.2f}) "
+                f"and 12m return ({r12*100:+.1f}%) > BIL ({bil_r12*100:+.1f}%)."
+                if (px and sma168 and r12 is not None)
+                else order.get("reason", "Passed strategy filters")
+            )
+            key_risk = f"20d EWMA vol: {vol*100:.1f}% annualized" if vol else "Monthly rebalance"
+        elif order and order["action"] == "SELL":
+            proceed = False
+            decision = f"SELL {order['shares']} shares (${order['est_notional']:.2f})"
+            why_sell = "; ".join(reasons_fail) if reasons_fail else "Target weight reduced / rebalanced"
+            entry_notes = f"Selling {order['shares']} share(s) of {sym}: {why_sell}."
+            key_risk = f"Not held/reduced: {why_sell}"
+        elif cur_sh > 0 and tgt_w > 0:
+            proceed = True
+            decision = f"HOLD {cur_sh} shares (target {tgt_w*100:.1f}%)"
+            entry_notes = (
+                f"Holding {cur_sh} share(s) of {sym}: remains above 8m SMA "
+                f"and beats BIL ({r12*100:+.1f}% vs {bil_r12*100:+.1f}%)."
+                if r12 is not None
+                else f"Holding {cur_sh} share(s) of {sym} within no-trade band."
+            )
+            key_risk = f"20d EWMA vol: {vol*100:.1f}% annualized" if vol else "Monthly rebalance"
+        else:
+            proceed = False
+            decision = "NOT BOUGHT"
+            if not reasons_fail and tgt_w > 0:
+                reasons_fail.append("Skipped by minimum trade size ($50) or cash cap")
+            elif not reasons_fail:
+                reasons_fail.append("0% target weight")
+            why_no = "; ".join(reasons_fail)
+            entry_notes = f"Not buying {sym}: {why_no}."
+            key_risk = f"Rejected by strategy filter: {why_no}"
+
+        mom_score = round(max(0.0, min(100.0, 50.0 + (r12 * 100.0 if r12 is not None else 0.0))), 1)
+        weight_score = round(tgt_w * 100.0, 1)
+
+        candidates_payload.append({
+            "ticker": sym,
+            "price": round(px, 2) if px is not None else None,
+            "sector": "ETF",
+            "rs_63d": round(r3 * 100.0, 2) if r3 is not None else None,
+            "rs_126d": round(r6 * 100.0, 2) if r6 is not None else None,
+            "atr_pct": round(vol * 100.0, 2) if vol is not None else None,
+            "composite_score": weight_score if proceed else mom_score,
+            "classification": "high_conviction" if proceed else "rejected",
+            "sub_scores": {"momentum_rank": mom_score},
+            "proceed": proceed,
+            "final_decision": decision,
+            "entry_notes": entry_notes,
+            "key_risk": key_risk,
+        })
+        if proceed:
+            picks_to_save.append({
+                "ticker": sym,
+                "reason": entry_notes,
+                "confidence": round(min(1.0, max(0.1, tgt_w * 3.0)), 2) if tgt_w > 0 else 0.5,
+                "position_size_pct": round(tgt_w * 100.0, 2),
+            })
+
+    approved_cnt = sum(1 for c in candidates_payload if c["proceed"])
+    rejected_cnt = len(candidates_payload) - approved_cnt
+    regime_note = f"Strategy: {strategy_name} | Proposal: {proposal.get('status')} | BIL 12m: {bil_r12*100:+.2f}%"
+    action_taken = "trade" if any(o["action"] == "BUY" for o in proposal.get("orders", [])) else "rebalance_preview"
+
+    existing = db.query(ScanResult).filter(ScanResult.scan_date == as_of_d).order_by(ScanResult.id.desc()).first()
+    rej_json = json.dumps({c["ticker"]: c["key_risk"] for c in candidates_payload if not c["proceed"]})
+    cands_json = json.dumps(candidates_payload)
+    short_regime = strategy_name[:20]
+    if existing is not None:
+        existing.regime_status = short_regime
+        existing.regime_details = regime_note
+        existing.candidates_count = len(candidates_payload)
+        existing.high_conviction_count = approved_cnt
+        existing.marginal_count = rejected_cnt
+        existing.action_taken = action_taken
+        existing.candidates_json = cands_json
+        existing.rejection_summary = rej_json
+    else:
+        db.add(ScanResult(
+            scan_date=as_of_d,
+            regime_status=short_regime,
+            regime_details=regime_note,
+            candidates_count=len(candidates_payload),
+            high_conviction_count=approved_cnt,
+            marginal_count=rejected_cnt,
+            action_taken=action_taken,
+            candidates_json=cands_json,
+            rejection_summary=rej_json,
+        ))
+
+    db.query(AIPick).filter(AIPick.scan_date == as_of_d).delete(synchronize_session=False)
+    for idx, pk in enumerate(sorted(picks_to_save, key=lambda x: x["position_size_pct"], reverse=True), 1):
+        db.add(AIPick(
+            scan_date=as_of_d,
+            ticker=pk["ticker"],
+            reason=pk["reason"],
+            confidence=pk["confidence"],
+            position_size_pct=pk["position_size_pct"],
+            rank=idx,
+        ))
+    db.commit()

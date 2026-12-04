@@ -339,13 +339,13 @@ export default function AIAnalysisTab({
                           <div style={{
                             fontSize: 12,
                             fontWeight: 700,
-                            color: isBuy ? '#059669' : '#d97706',
-                            background: isBuy ? '#ecfdf5' : '#fffbeb',
-                            border: `1px solid ${isBuy ? '#a7f3d0' : '#fde68a'}`,
+                            color: isBuy ? '#059669' : cand.ai_status === 'rejected' ? '#dc2626' : '#d97706',
+                            background: isBuy ? '#ecfdf5' : cand.ai_status === 'rejected' ? '#fef2f2' : '#fffbeb',
+                            border: `1px solid ${isBuy ? '#a7f3d0' : cand.ai_status === 'rejected' ? '#fecaca' : '#fde68a'}`,
                             padding: '4px 10px',
                             borderRadius: 9999,
                           }}>
-                            {isBuy ? 'BUY' : 'WATCH'} · {composite} / 100
+                            {isBuy ? 'BUY' : cand.ai_status === 'rejected' ? 'NOT BOUGHT' : 'WATCH'} · {composite} / 100
                           </div>
                         </div>
 
@@ -363,6 +363,11 @@ export default function AIAnalysisTab({
                               <div style={{ fontSize: 13, color: '#334155', lineHeight: 1.5 }}>
                                 {cand.entry_notes || 'Candidate analyzed by the multi-factor scoring model. Wait for intraday VWAP confirmation before entry.'}
                               </div>
+                              {cand.key_risk && (
+                                <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>
+                                  <strong>Notes / Risk:</strong> {cand.key_risk}
+                                </div>
+                              )}
                             </div>
 
                             {/* 2-Column Responsive Layout (Metrics & Scores) */}
