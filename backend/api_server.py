@@ -1242,7 +1242,7 @@ def get_strategy_status(db: Session = Depends(get_db)):
     trading_mode = get_setting(db, "trading_mode", "paper")
     live_trading_enabled = get_setting(db, "live_trading_enabled", "false").lower() == "true"
     rebalance_auto_execute = get_setting(db, "rebalance_auto_execute", "true").lower() == "true"
-    rate_info = _get_usd_aud_rate()
+    rate_info = get_fx_rate()
     return {
         "active_strategy": active,
         "allowed_strategies": sorted(ALLOWED_STRATEGIES),

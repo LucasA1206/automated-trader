@@ -166,9 +166,10 @@ class TestPhase4RebalanceIntegration(unittest.TestCase):
             "rebalance_auto_execute": "true",
             "active_strategy": CANONICAL_S1_NAME,
         }
-        bars = {sym: _make_bars(300, end_date="2026-11-30", drift=0.001) for sym in S1_CORE6}
-        bars["BIL"] = _make_bars(300, end_date="2026-11-30", drift=0.0001)
-        dv = DataView(bars=bars, as_of=pd.Timestamp("2026-11-30"))
+        today_str = date.today().isoformat()
+        bars = {sym: _make_bars(300, end_date=today_str, drift=0.001) for sym in S1_CORE6}
+        bars["BIL"] = _make_bars(300, end_date=today_str, drift=0.0001)
+        dv = DataView(bars=bars, as_of=pd.Timestamp(today_str))
 
         fake_client = MagicMock()
         fake_client.connect.return_value = True
@@ -229,6 +230,19 @@ class TestPhase4RebalanceIntegration(unittest.TestCase):
             self.assertNotIn("DBC", {p.ticker for p in picks})
         finally:
             db.close()
+
+    def test_get_strategy_status_returns_fx_rate_without_name_error(self):
+        import api_server
+        with patch.object(api_server, "get_fx_rate", return_value={"rate": 1.52}), \
+             patch.object(api_server, "get_setting", side_effect=lambda _d, k, default="": {
+                 "trading_mode": "paper",
+                 "live_trading_enabled": "false",
+                 "active_strategy": "none",
+             }.get(k, default)):
+            res = api_server.get_strategy_status(db=MagicMock())
+            self.assertEqual(res["usd_aud_rate"], 1.52)
+            self.assertEqual(res["trading_mode"], "paper")
+            self.assertFalse(res["live_trading_enabled"])
 
 
 if __name__ == "__main__":
