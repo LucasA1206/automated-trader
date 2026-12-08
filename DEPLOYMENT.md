@@ -56,10 +56,15 @@ Now go to the **Variables** tab and add all of these:
 
 ```
 DATABASE_URL          = (paste from PostgreSQL service above)
-GEMINI_API_KEY        = your_gemini_key
-NEWS_API_KEY          = your_newsapi_key
+GEMINI_API_KEY        = your_gemini_key       (optional: weekly narrative report only, never decides trades)
+FRED_API_KEY          = your_fred_api_key     (BACKEND ONLY: risk-free rate DTB3 & VIXCLS; falls back to BIL/SGOV if unset)
+ALPACA_API_KEY        = your_alpaca_key       (optional fallback data source)
+ALPACA_SECRET_KEY     = your_alpaca_secret    (optional fallback data source)
+TIINGO_API_KEY        = your_tiingo_key       (optional fallback data source)
 IB_HOST               = ib-gateway  (← name of IB Gateway service below)
 ```
+
+> **🔒 Security Note on `FRED_API_KEY`**: `FRED_API_KEY` is a **backend-only** environment variable. Set it **only** in the Railway backend service — **never** add it to Vercel or any `NEXT_PUBLIC_*` variable, and never hard-code or log it.
 
 ### 2.4 Deploy IB Gateway Service
 

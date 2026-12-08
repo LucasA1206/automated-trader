@@ -17,10 +17,23 @@ git show legacy-strategy-v1:<path>
 | `scripts/scratch_strz.py` | One-off scratch script with zero references. | Recoverable via `legacy-strategy-v1` |
 | `scripts/validation_post_fix.py` | One-off validation scratch script with zero references. | Recoverable via `legacy-strategy-v1` |
 
-## Retained Legacy Modules (Active Callers / Tests)
+## V2 Rebuild Deletions (Recoverable via `pre-rebuild-v2`)
 
-The following legacy modules remain in the tree because they still have active callers in `backend/jobs.py`, `backend/strategy/exit_engine.py`, `backend/strategy/shadow_tracker.py`, or existing regression tests (`test_phase6_dual_engine_breakeven.py`, `test_phase_alignment_and_calendar.py`), and are gated off at runtime when `ACTIVE_STRATEGY=none` or `S1_sma8m_vol6_inverse_vol_core6`:
+All files removed during the V2 rebuild remain recoverable via:
 
-- `backend/strategy/universe_filter.py`
-- `backend/strategy/entry_engine.py`
-- `backend/strategy/mean_reversion_engine.py`
+```bash
+git show pre-rebuild-v2:<path>
+```
+
+| Path | Reason | Replacement |
+| :--- | :--- | :--- |
+| `backend/strategy/scoring_engine.py` | Legacy 11-component stock scorer (0/11 predictive). | `backend/strategy/tiered_strategy.py` |
+| `backend/strategy/universe_filter.py` | Legacy stock-screener filter. | `backend/strategy/universe_map.py` |
+| `backend/strategy/entry_engine.py` | Legacy intraday breakout entry engine. | `backend/strategy/executor.py` |
+| `backend/strategy/exit_engine.py` | Legacy short-hold exit engine. | `backend/strategy/executor.py` + `PendingExitIntent` |
+| `backend/strategy/mean_reversion_engine.py` | Unreferenced legacy mean-reversion sleeve. | Retired |
+| `backend/strategy/rebalance_engine.py` | Two-step manual approval proposal engine. | `backend/strategy/executor.py` (fully automated) |
+| `run_scan.py` | Legacy CLI scanner entrypoint. | Retired |
+| `frontend/components/AIAnalysisTab.tsx` | Legacy AI stock picks & scan candidate UI. | Removed (read-only monitoring in `PortfolioTab.tsx`) |
+| `backend/tests/test_phase2_market_state.py` … `test_phase_alignment_and_calendar.py` (8 files) | Tests exclusively covering deleted legacy scan/score/approval modules. | `backend/tests/test_v2_core.py`, `backend/tests/test_v2_execution_and_gates.py` |
+| Legacy DB tables (`ai_picks`, `scan_results`, `shadow_evaluations`) | Archived & dropped via explicit SQL migration (never dropped silently). | `backend/migrations/001_retire_legacy_tables.sql` |

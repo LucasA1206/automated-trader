@@ -99,9 +99,9 @@ class TestSecurityHardening(unittest.TestCase):
         viewer_token = auth.create_access_token("viewer", role="viewer")
         headers = {"Authorization": f"Bearer {viewer_token}"}
         endpoints = [
-            ("/api/sell-all", None),
-            ("/api/sell-all-ibkr", None),
-            ("/api/sell-stock", {"ticker": "AAPL"}),
+            ("/api/kill-switch", {"reason": "test"}),
+            ("/api/kill-switch/reset", None),
+            ("/api/strategy/rebalance/force-test", None),
             ("/api/trigger-snapshot", None),
         ]
         for path, body in endpoints:
