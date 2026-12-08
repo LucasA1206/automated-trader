@@ -71,6 +71,7 @@ class HarnessEngine:
         min_order_dollars: float = 100.0,
         fixed_capital_mode: bool = False,
         signal_delay_days: int = 0,
+        no_trade_band_pct: float = 0.0,
     ):
         self.initial_capital = initial_capital
         self.slippage_pct = slippage_pct
@@ -79,6 +80,7 @@ class HarnessEngine:
         self.min_order_dollars = min_order_dollars
         self.fixed_capital_mode = fixed_capital_mode
         self.signal_delay_days = signal_delay_days
+        self.no_trade_band = no_trade_band_pct / 100.0  # skip partial trades smaller than this % of portfolio
 
     def run(
         self,
@@ -207,7 +209,8 @@ class HarnessEngine:
                         qty = cur - tgt
                         op = float(bars[sym].loc[dt, "Open"])
                         sell_px = op * (1.0 - slip)
-                        if qty * sell_px >= self.min_order_dollars or tgt == 0:
+                        small = tgt > 0 and sizing_base > 0 and (qty * sell_px) / sizing_base < self.no_trade_band
+                        if (qty * sell_px >= self.min_order_dollars or tgt == 0) and not small:
                             comm = ibkr_fixed_commission(qty, sell_px)
                             cash += qty * sell_px - comm
                             pnl = (sell_px - entry_prices[sym]) * qty - comm
@@ -230,6 +233,8 @@ class HarnessEngine:
                     if tgt > cur and sym in bars and dt in bars[sym].index:
                         op = float(bars[sym].loc[dt, "Open"])
                         buy_px = op * (1.0 + slip)
+                        if cur > 0 and sizing_base > 0 and ((tgt - cur) * buy_px) / sizing_base < self.no_trade_band:
+                            continue
                         qty = min(tgt - cur, int(cash // buy_px))
                         while qty > 0 and (qty * buy_px + ibkr_fixed_commission(qty, buy_px)) > cash:
                             qty -= 1

@@ -63,7 +63,7 @@ class TieredTrendStrategy:
         self.sym = {slot: inst.symbol for slot, inst in um.resolve(domain).items()}
         self.index_symbol = self.sym[index_slot]
         self.cash_symbol = self.sym[um.CASH_SLOT]
-        self.last_cash_source = "etf:BIL/SGOV"
+        self.hurdle_override: Optional[float] = None  # live: set from FRED via get_cash_hurdle()
 
     # ---- helpers -------------------------------------------------------
     def _hist(self, dv: DataView, slot: str) -> Optional[pd.DataFrame]:
@@ -89,6 +89,8 @@ class TieredTrendStrategy:
 
     def _passes(self, slot: str, df: pd.DataFrame, hurdle: float, mods) -> tuple[bool, Optional[float], Optional[float], str]:
         """(pass, momentum score, vol, reason) for a growth/leveraged slot."""
+        if hurdle is None:
+            return False, None, None, "no cash hurdle available"
         closes = df["Close"]
         if len(closes) < MOM_LOOKBACK + MOM_SKIP + 1:
             return False, None, None, "insufficient history"
@@ -126,7 +128,7 @@ class TieredTrendStrategy:
             return TargetPortfolio(as_of=as_of.date(), target_weights={}, reasons={"*": "breaker L3 flatten & halt"})
 
         bars = {s: data_view.history(s) for s in data_view.symbols()}
-        hurdle = etf_cash_return(bars, 252) or 0.0
+        hurdle = self.hurdle_override if self.hurdle_override is not None else etf_cash_return(bars, 252)
         rebalance = self._is_rebalance_day(data_view)
         current = self._current_weights(portfolio_state, data_view)
         w: dict[str, float] = {}
