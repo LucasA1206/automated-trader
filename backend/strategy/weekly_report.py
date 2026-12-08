@@ -180,12 +180,21 @@ def generate_weekly_report(
         Trade, TradeJournalEntry, AccountSnapshot, ScanResult, AIPick,
         SystemAlert, WeeklyReport,
     )
-    from strategy.baselines import get_active_baseline
     from strategy.alerting import emit_alert
 
     cfg = _get_cfg(db, config)
     min_bucket = int(cfg.get("weekly_report_min_bucket_trades", 10))
-    baseline = get_active_baseline(cfg)
+    baseline = {
+        "source": "S06_gem_plus_gold_A3",
+        "date": "2026-12-08",
+        "max_drawdown_pct": 23.6,
+        "win_rate_min_pct": 45.0,
+        "win_rate_max_pct": 65.0,
+        "weekly_return_mean_pct": 0.17,
+        "weekly_return_std_pct": 1.6,
+        "trades_per_week_min": 0.1,
+        "trades_per_week_max": 1.5,
+    }
     derisk = {"level": 0, "label": "Normal", "reason": ""}
 
     end_d = period_end or datetime.now(timezone.utc).date()

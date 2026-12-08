@@ -92,7 +92,7 @@ class FakeIBKR:
 
 
 def _bars_all_up(end="2025-07-01"):
-    syms = ["SPY", "QQQ", "XLK", "EFA", "EEM", "GLD", "IEF", "BIL"]
+    syms = ["SPY", "QQQ", "EFA", "EEM", "GLD", "IEF", "BIL"]
     out = {}
     for i, s in enumerate(syms):
         rng = np.random.default_rng(i + 1)
@@ -111,9 +111,9 @@ def test_executor_idempotency_prevents_duplicate_orders(db):
 
     r1 = ex.run_cycle(db, client, as_of=date(2025, 7, 2), expected_last_bar_date=date(2025, 7, 1), bars_override=bars, force_rebalance=True)
     assert r1["status"] == "executed"
+    assert r1["strategy"] == "S06_gem_plus_gold"
     first_buys = len(client.buys)
-    assert first_buys > 0
-    assert len(client.stops) > 0  # protective GTC stops placed
+    assert first_buys == 2  # Top-2 risk-on at 50% each
 
     # Reset client positions to empty to simulate a crash/retry on the same day: idempotency key blocks re-buy!
     client.positions = []

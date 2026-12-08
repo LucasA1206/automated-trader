@@ -16,7 +16,6 @@ from strategy.harness import (
     evaluate_bar_stop_and_target,
     verify_truncation_invariance,
 )
-from strategy.sector_map import build_sector_map, validate_sector_coverage
 from strategy.strategy_base import DataView, PortfolioState, TargetPortfolio, ibkr_fixed_commission
 
 
@@ -62,15 +61,6 @@ class TestPhase1Harness(unittest.TestCase):
         # 3. Same-bar ambiguity: both stop (95) and target (105) inside bar -> stop wins
         r3 = evaluate_bar_stop_and_target(100.0, 106.0, 94.0, stop_price=95.0, target_price=105.0, stop_slippage_pct=0.0)
         self.assertEqual(r3.reason, "stop_loss")
-
-    def test_sector_map_etf_sic_and_loud_failure(self):
-        smap = build_sector_map(["SPY", "XLK", "UNKNOWN1", "UNKNOWN2"], sic_codes={"UNKNOWN1": 7372})
-        self.assertEqual(smap["SPY"], "ETF:US_Equity")
-        self.assertEqual(smap["XLK"], "ETF:Sector_Technology")
-        self.assertEqual(smap["UNKNOWN1"], "Technology")
-        self.assertEqual(smap["UNKNOWN2"], "Unknown")
-        with self.assertRaises(ValueError):
-            validate_sector_coverage(["SPY", "XLK", "UNKNOWN1", "UNKNOWN2"], smap, max_unknown_pct=2.0)
 
     def test_truncation_invariance_and_live_backtest_parity(self):
         bars = {"SPY": self._make_bars([100, 101, 102, 95, 96]), "QQQ": self._make_bars([200, 198, 205, 210, 209])}

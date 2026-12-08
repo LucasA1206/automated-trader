@@ -132,7 +132,23 @@ export default function PortfolioTab({
     reconciliation_halted: boolean;
     tier: number;
     universe_domain: string;
-    sleeve_targets: { A_growth: number; B_defensive: number; C_premium: boolean; D_trend: boolean };
+    slots_snapshot?: {
+      as_of: string;
+      hurdle: number;
+      hurdle_source: string;
+      slots: Array<{
+        slot: string;
+        symbol: string;
+        role: string;
+        close: number | null;
+        sma200: number | null;
+        above_sma200: boolean;
+        ret_6m: number | null;
+        ret_12m: number | null;
+        score: number | null;
+        passes: boolean;
+      }>;
+    } | null;
     breaker: { level: number; hard_peak: number; rebased_peak: number; days_at_level: number; events: Array<Record<string, unknown>> };
     promotion_gate: { passed: boolean; checks: Array<{ name: string; passed: boolean; detail: string }>; blockers: string[] };
     rebalance_log: Array<{ as_of: string; executed_at: string; tier: number; domain: string; nlv_usd: number; breaker_level: number; orders: Array<Record<string, unknown>>; stops_placed: number }>;
@@ -534,7 +550,7 @@ export default function PortfolioTab({
         <div className="table-header-flex" style={{ marginBottom: 12 }}>
           <div>
             <h3 className="table-title-bold">
-              Systematic Engine · {strategyStatus?.active_strategy ?? 'T1_growth_defensive_v2'} ({tradingMode.toUpperCase()})
+              Systematic Engine · {strategyStatus?.active_strategy ?? 'S06_gem_plus_gold'} ({tradingMode.toUpperCase()})
             </h3>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
               Fully automated · Tier {strategyStatus?.tier ?? 1} · Universe: {strategyStatus?.universe_domain ?? 'US'} · Breaker: L{strategyStatus?.breaker?.level ?? 0}
@@ -587,16 +603,54 @@ export default function PortfolioTab({
           <div style={{ fontSize: 13, color: '#34d399', marginBottom: 10 }}>{rebalanceMsg}</div>
         )}
 
-        {/* Sleeve targets & latest weights */}
+        {/* S06 Allocation & Latest Weights */}
         <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12, marginBottom: 12, paddingTop: 8, borderTop: '1px solid var(--border-color)' }}>
-          <span><strong>Sleeve A (Growth):</strong> {Math.round((strategyStatus?.sleeve_targets?.A_growth ?? 0.75) * 100)}%</span>
-          <span><strong>Sleeve B (Defensive):</strong> {Math.round((strategyStatus?.sleeve_targets?.B_defensive ?? 0.25) * 100)}%</span>
+          <span><strong>Allocation Rule:</strong> Top-2 Risk-On (50% each) + Safe-Haven (IEF &gt; 200d SMA else BIL)</span>
           <span><strong>Latest Weights:</strong>{' '}
             {strategyStatus?.latest_weights && Object.keys(strategyStatus.latest_weights).length > 0
               ? Object.entries(strategyStatus.latest_weights).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(' · ')
               : 'Pending first rebalance'}
           </span>
         </div>
+
+        {/* 7-Slot Trend & Momentum Table */}
+        {strategyStatus?.slots_snapshot?.slots && strategyStatus.slots_snapshot.slots.length > 0 && (
+          <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: 10, marginBottom: 12, overflowX: 'auto' }}>
+            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
+              7-Slot Trend &amp; Momentum ({strategyStatus.slots_snapshot.as_of} · Cash Hurdle {(strategyStatus.slots_snapshot.hurdle * 100).toFixed(2)}% via {strategyStatus.slots_snapshot.hurdle_source})
+            </div>
+            <table className="data-table" style={{ width: '100%', fontSize: 12 }}>
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Role</th>
+                  <th>Close</th>
+                  <th>200d SMA</th>
+                  <th>6m Ret</th>
+                  <th>12m Ret</th>
+                  <th>Score</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {strategyStatus.slots_snapshot.slots.map((s) => (
+                  <tr key={s.slot}>
+                    <td><strong>{s.symbol}</strong></td>
+                    <td>{s.role.replace(/_/g, ' ')}</td>
+                    <td>{s.close !== null ? `$${s.close.toFixed(2)}` : '—'}</td>
+                    <td>{s.sma200 !== null ? `$${s.sma200.toFixed(2)}` : '—'}</td>
+                    <td>{s.ret_6m !== null ? `${(s.ret_6m * 100).toFixed(1)}%` : '—'}</td>
+                    <td>{s.ret_12m !== null ? `${(s.ret_12m * 100).toFixed(1)}%` : '—'}</td>
+                    <td>{s.score !== null ? `${(s.score * 100).toFixed(1)}%` : '—'}</td>
+                    <td style={{ color: s.passes ? '#10b981' : '#94a3b8', fontWeight: 600 }}>
+                      {s.passes ? 'PASS' : 'FILTERED'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         {/* Paper-to-Live Promotion Gate Checklist */}
         {strategyStatus?.promotion_gate && (

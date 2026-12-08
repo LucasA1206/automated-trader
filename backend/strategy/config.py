@@ -12,7 +12,7 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG = {
-    "active_strategy": "T1_growth_defensive_v2",
+    "active_strategy": "S06_gem_plus_gold",
     "trading_mode": "paper",
     "alert_cooldown_minutes": 60,
     # Drawdown breaker thresholds (pre-registered: 15% / 25% / 40%)

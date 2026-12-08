@@ -1,16 +1,15 @@
 """
-universe_map.py — One asset-class slot maps to a US-listed ETF and ASX / UCITS equivalents.
+universe_map.py — Configurable 7-slot asset-class universe map for S06_gem_plus_gold.
 
-Domain selection (pre-registered): trade US-listed ETFs while portfolio NLV < US$60k; at or above
-it, prefer ASX-listed (AU-domiciled) / UCITS (Irish-domiciled) equivalents *if every slot in use is
-verified tradable with market data via the IBKR API*. Hysteresis (revert below 90%) avoids
-flip-flopping. A switch only takes effect on a rebalance, never mid-cycle.
+Domain selection (pre-registered):
+  - Trade US-listed ETFs while US-situs NLV < US$60,000.
+  - At or above US$60,000, switch to ASX-listed (Australian-domiciled) or Irish-domiciled UCITS
+    equivalents *only on a rebalance day* and *only if every slot is verified tradable with market
+    data via the IBKR API*.
+  - ±10% hysteresis (revert below US$54,000) prevents flip-flopping near the threshold.
 
-No tax statements live here. Owner action: ask a cross-border tax adviser about US-situs / estate
-tax and Australian treatment of derivatives.
-
-NOTE: non-US tickers below are best-effort defaults and MUST pass `verify_tradability` against the
-live account (contract lookup + market-data subscription) before use. Edit this map, not code.
+No tax claims live here. Owner action: consult a cross-border tax adviser on US estate-tax situs
+and Australian tax treatment.
 """
 
 from __future__ import annotations
@@ -19,7 +18,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 SWITCH_NLV_USD = 60_000.0
-REVERT_NLV_USD = SWITCH_NLV_USD * 0.90
+REVERT_NLV_USD = SWITCH_NLV_USD * 0.90  # ±10% hysteresis
 
 
 @dataclass(frozen=True)
@@ -31,29 +30,27 @@ class Instrument:
 
 US, ASX, UCITS = "US", "ASX", "UCITS"
 
-# slot -> domain -> Instrument (None = no equivalent; slot falls back to T-bill)
+# 7 canonical slots for S06_gem_plus_gold (5 Risk-On + 2 Safe-Haven)
 UNIVERSE_MAP: dict[str, dict[str, Optional[Instrument]]] = {
-    "EQ_US_LARGE": {US: Instrument("SPY", "SMART", "USD"), ASX: Instrument("IVV", "ASX", "AUD"), UCITS: Instrument("CSPX", "LSEETF", "USD")},
-    "EQ_NASDAQ":   {US: Instrument("QQQ", "SMART", "USD"), ASX: Instrument("NDQ", "ASX", "AUD"), UCITS: Instrument("CNDX", "LSEETF", "USD")},
-    "EQ_TECH":     {US: Instrument("XLK", "SMART", "USD"), ASX: Instrument("TECH", "ASX", "AUD"), UCITS: None},
-    "EQ_INTL":     {US: Instrument("EFA", "SMART", "USD"), ASX: Instrument("IVE", "ASX", "AUD"), UCITS: Instrument("IMEU", "LSEETF", "EUR")},
-    "EQ_EM":       {US: Instrument("EEM", "SMART", "USD"), ASX: Instrument("IEM", "ASX", "AUD"), UCITS: Instrument("EIMI", "LSEETF", "USD")},
-    "LEV_NASDAQ":  {US: Instrument("QLD", "SMART", "USD"), ASX: None, UCITS: None},
-    "GOLD":        {US: Instrument("GLD", "SMART", "USD"), ASX: Instrument("GOLD", "ASX", "AUD"), UCITS: Instrument("SGLN", "LSEETF", "GBP")},
-    "BOND_INT":    {US: Instrument("IEF", "SMART", "USD"), ASX: Instrument("IGB", "ASX", "AUD"), UCITS: Instrument("IBTM", "LSEETF", "USD")},
-    "TBILL":       {US: Instrument("BIL", "SMART", "USD"), ASX: Instrument("BILL", "ASX", "AUD"), UCITS: Instrument("IB01", "LSEETF", "USD")},
+    "EQ_US_LARGE":  {US: Instrument("SPY", "SMART", "USD"), ASX: Instrument("IVV", "ASX", "AUD"),  UCITS: Instrument("CSPX", "LSEETF", "USD")},
+    "EQ_US_GROWTH": {US: Instrument("QQQ", "SMART", "USD"), ASX: Instrument("NDQ", "ASX", "AUD"),  UCITS: Instrument("CNDX", "LSEETF", "USD")},
+    "EQ_INTL_DEV":  {US: Instrument("EFA", "SMART", "USD"), ASX: Instrument("IVE", "ASX", "AUD"),  UCITS: Instrument("IMEU", "LSEETF", "EUR")},
+    "EQ_EM":        {US: Instrument("EEM", "SMART", "USD"), ASX: Instrument("IEM", "ASX", "AUD"),  UCITS: Instrument("EIMI", "LSEETF", "USD")},
+    "GOLD":         {US: Instrument("GLD", "SMART", "USD"), ASX: Instrument("GOLD", "ASX", "AUD"), UCITS: Instrument("SGLN", "LSEETF", "GBP")},
+    "BOND_INT":     {US: Instrument("IEF", "SMART", "USD"), ASX: Instrument("IGB", "ASX", "AUD"),  UCITS: Instrument("IBTM", "LSEETF", "USD")},
+    "CASH":         {US: Instrument("BIL", "SMART", "USD"), ASX: Instrument("BILL", "ASX", "AUD"), UCITS: Instrument("IB01", "LSEETF", "USD")},
 }
 
-GROWTH_SLOTS = ["EQ_US_LARGE", "EQ_NASDAQ", "EQ_TECH", "EQ_INTL", "EQ_EM"]
-LEVERAGED_SLOTS = ["LEV_NASDAQ"]
-DEFENSIVE_SLOTS = ["GOLD", "BOND_INT"]
-CASH_SLOT = "TBILL"
+RISK_ON_SLOTS = ["EQ_US_LARGE", "EQ_US_GROWTH", "EQ_INTL_DEV", "EQ_EM", "GOLD"]
+BOND_SLOT = "BOND_INT"
+CASH_SLOT = "CASH"
+ALL_SLOTS = RISK_ON_SLOTS + [BOND_SLOT, CASH_SLOT]
 
 
 def resolve(domain: str, slots: Optional[list[str]] = None) -> dict[str, Instrument]:
-    """slot -> Instrument for a domain; slots with no equivalent are omitted."""
+    """Return slot -> Instrument for `domain`; omits slots without a configured equivalent."""
     out = {}
-    for slot in slots or UNIVERSE_MAP:
+    for slot in slots or ALL_SLOTS:
         inst = UNIVERSE_MAP[slot].get(domain)
         if inst is not None:
             out[slot] = inst
@@ -76,8 +73,8 @@ def choose_domain(
     verify_tradability: Optional[Callable[[Instrument], bool]] = None,
 ) -> DomainDecision:
     """
-    Decide the active domain. `verify_tradability(inst)` must be backed by the IBKR API (contract
-    details + market data). If it is missing or any needed non-US slot fails, we stay on US and alert.
+    Decide the active universe domain. `verify_tradability(inst)` must be backed by the IBKR API
+    (contract lookup + market-data check). If missing or any slot fails, stay on US and alert.
     """
     want_non_us = nlv_usd >= SWITCH_NLV_USD or (current_domain != US and nlv_usd >= REVERT_NLV_USD)
     desired = non_us_domain if want_non_us else US
@@ -88,8 +85,11 @@ def choose_domain(
     if desired != US:
         if verify_tradability is None:
             return DomainDecision(current_domain, False, "tradability not verified; staying", alert=True)
-        bad = [i.symbol for s, i in resolve(desired).items()
-               if s not in LEVERAGED_SLOTS and not verify_tradability(i)]
+        resolved = resolve(desired)
+        if len(resolved) < len(ALL_SLOTS):
+            missing = [s for s in ALL_SLOTS if s not in resolved]
+            return DomainDecision(current_domain, False, f"missing {desired} equivalents for {missing}", alert=True)
+        bad = [i.symbol for i in resolved.values() if not verify_tradability(i)]
         if bad:
             return DomainDecision(current_domain, False, f"not tradable/no data on {desired}: {bad}", alert=True)
     return DomainDecision(desired, True, f"NLV {nlv_usd:,.0f} -> {desired}")

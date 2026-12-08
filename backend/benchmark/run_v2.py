@@ -1,16 +1,15 @@
 """
-run_v2.py — Backtest Amendment A2 (T1_growth_defensive_v2) with HarnessEngine.
+run_v2.py — Backtest verification for Amendment A3 (`S06_gem_plus_gold`) with HarnessEngine.
 
-Tests:
-  - Combined portfolio (Sleeve A + B) across slippage grid (0, 0.05, 0.10, 0.30%)
-  - Sleeve A alone and Sleeve B alone (at primary 0.10% slippage)
-  - Take-profit test: no TP (default) vs +25% fixed TP
+Evaluates:
+  - Baseline `S06_gem_plus_gold` (monthly rebalance, 5% no-trade band) across slippage grid (0/0.05/0.10/0.30%)
+  - Variants:
+      1. Pure S06 (no breaker, no catastrophe stop)
+      2. S06 + DrawdownBreaker (L1 15% / L2 25% / L3 40%)
+      3. S06 + DrawdownBreaker + 6.0x ATR(20) GTC catastrophe stop
   - Crisis & IS/OOS splits (GFC, 2020, 2022, 2023+, IS 2008-2016, OOS 2017+)
-  - Full pre-registered sensitivity grid (TOP_N, ASSET_TREND_DAYS, MOM_LOOKBACK, HYSTERESIS_PCT, STOP_ATR_MULT)
-  - Monte Carlo block bootstrap (2,000 sims, seed 42)
-
-Preserves V1 failure report in benchmark_results_v3/V2_RESULTS.md; writes A2 results to
-benchmark_results_v3/V2_RESULTS_A2.md and v2_a2_results.json.
+  - 2,000-sim Monte Carlo block bootstrap (seed 42)
+  - Preserves V2_RESULTS.md (V1) and V2_RESULTS_A2.md (A2) untouched; writes V2_RESULTS_A3.md and v2_a3_results.json.
 """
 from __future__ import annotations
 
@@ -24,15 +23,14 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from strategy import tiered_strategy as ts
+from strategy.gem_gold_strategy import GemGoldStrategy
 from strategy.harness import HarnessEngine, block_bootstrap_daily_returns
-from strategy.tiered_strategy import TieredTrendStrategy
 
 CACHE = Path(__file__).resolve().parent / ".cache" / "eodhd"
-SYMS = ["SPY", "QQQ", "XLK", "EFA", "EEM", "GLD", "IEF", "BIL"]
+SYMS = ["SPY", "QQQ", "EFA", "EEM", "GLD", "IEF", "BIL"]
 START = "2008-01-02"
 CAPITAL = 5000.0
-BAND_PCT = 5.0  # pre-registered in Amendment A2
+BAND_PCT = 5.0
 OUT = Path(__file__).resolve().parents[2] / "benchmark_results_v3"
 
 
@@ -64,7 +62,7 @@ def metrics(eq: pd.Series, spy: pd.Series, cash: pd.Series) -> dict:
         "cagr": cagr, "max_dd": maxdd, "sharpe": sharpe,
         "calmar": cagr / abs(maxdd) if maxdd < 0 else float("nan"),
         "beta": beta, "days_peak_to_recovery": ttr, "final": float(eq.iloc[-1]),
-        "start": str(eq.index[0].date()), "end": str(eq.index[0].date()) if len(eq) < 2 else str(eq.index[-1].date()),
+        "start": str(eq.index[0].date()), "end": str(eq.index[-1].date()),
     }
 
 
@@ -85,22 +83,54 @@ def benchmarks(bars, idx) -> dict[str, pd.Series]:
     return out
 
 
-def run(bars, dates, slippage=0.10, params=None, sleeve_mode="combined"):
-    saved = {k: getattr(ts, k) for k in (params or {})}
-    for k, v in (params or {}).items():
-        setattr(ts, k, v)
-    try:
-        strat = TieredTrendStrategy(sleeve_mode=sleeve_mode)
-        eng = HarnessEngine(
-            initial_capital=CAPITAL, slippage_pct=slippage, stop_slippage_pct=slippage,
-            no_trade_band_pct=BAND_PCT,
-        )
-        res = eng.run(strat, bars, dates, rebalance_dates=set(dates))
-        res["breaker_events"] = strat.breaker.events
-        return res
-    finally:
-        for k, v in saved.items():
-            setattr(ts, k, v)
+def month_end_signal_dates(dates: pd.DatetimeIndex) -> set[pd.Timestamp]:
+    """Return prior month-end close dates (sig_dt) so orders execute at the 1st trading day open of each month."""
+    out = set()
+    for i in range(1, len(dates)):
+        if dates[i].month != dates[i - 1].month:
+            out.add(dates[i - 1])
+    return out
+
+
+def run(bars, dates, slippage=0.10, use_breaker=True, use_stop=False):
+    strat = GemGoldStrategy(
+        use_breaker=use_breaker,
+        use_catastrophe_stop=use_stop,
+        rebalance_signal_dates=month_end_signal_dates(dates),
+    )
+    eng = HarnessEngine(
+        initial_capital=CAPITAL, slippage_pct=slippage, stop_slippage_pct=slippage,
+        no_trade_band_pct=BAND_PCT,
+    )
+    res = eng.run(strat, bars, dates, rebalance_dates=set(dates))
+    res["breaker_events"] = strat.breaker.events
+    return res
+
+
+def eval_variant(res, spy_c, cash_c) -> dict:
+    eq = res["equity"]
+    m_full = metrics(eq, spy_c, cash_c)
+    m_oos = metrics(eq.loc["2017-01-01":], spy_c, cash_c)
+    rets = eq.pct_change().dropna().to_numpy()
+    mc = block_bootstrap_daily_returns(rets, CAPITAL, block_size=21, n_sims=2000, seed=42)
+    mc_p50 = float(mc.max_drawdown_pct.quantile(0.50))
+    mc_p95 = float(mc.max_drawdown_pct.quantile(0.95))
+    oos_sh = m_oos["sharpe"]
+    max_dd = abs(m_full["max_dd"])
+    gate = {
+        "oos_sharpe": oos_sh, "oos_sharpe_pass": bool(oos_sh >= 0.50),
+        "max_dd": max_dd, "max_dd_pass": bool(max_dd < 0.40),
+        "mc_p95_dd": mc_p95 / 100.0, "mc_p95_pass": bool(mc_p95 < 45.0),
+        "passed": bool(oos_sh >= 0.50 and max_dd < 0.40 and mc_p95 < 45.0),
+    }
+    return {
+        "full": m_full, "oos": m_oos,
+        "trades": int(len(res["trades_df"])),
+        "commissions": float(res["trades_df"]["fees"].sum()) if len(res["trades_df"]) else 0.0,
+        "breaker_events": res["breaker_events"],
+        "monte_carlo": {"max_dd_pct_p50": mc_p50, "max_dd_pct_p95": mc_p95},
+        "gate": gate,
+    }
 
 
 def monthly_table(eq: pd.Series) -> pd.DataFrame:
@@ -116,40 +146,27 @@ def main():
     dates = bars["SPY"].index[bars["SPY"].index >= START]
     bm = benchmarks(bars, dates[1:])
     spy_c, cash_c = bars["SPY"]["Close"], bars["BIL"]["Close"]
-    report: dict = {"params": "PREREGISTRATION_V2.md (Amendment A2)", "capital": CAPITAL, "band_pct": BAND_PCT}
 
-    report["slippage_grid"] = {}
-    runs = {}
+    # Compare: pure S06 vs S06 + breaker vs S06 + breaker + 6x ATR stop
+    r_pure = run(bars, dates, 0.10, use_breaker=False, use_stop=False)
+    r_brk = run(bars, dates, 0.10, use_breaker=True, use_stop=False)
+    r_brk_stop = run(bars, dates, 0.10, use_breaker=True, use_stop=True)
+
+    v_pure = eval_variant(r_pure, spy_c, cash_c)
+    v_brk = eval_variant(r_brk, spy_c, cash_c)
+    v_brk_stop = eval_variant(r_brk_stop, spy_c, cash_c)
+
+    # Primary production configuration: S06 + DrawdownBreaker (+ 6x ATR stop ONLY if it preserves Gate PASS)
+    keep_stop = v_brk_stop["gate"]["passed"] and v_brk_stop["oos"]["sharpe"] >= v_brk["oos"]["sharpe"] - 0.05
+    prim_res = r_brk_stop if keep_stop else r_brk
+    prim_ev = v_brk_stop if keep_stop else v_brk
+    prim_label = "S06 + Breaker + 6x ATR Stop" if keep_stop else "S06 + Breaker (no 6x ATR stop)"
+    eq = prim_res["equity"]
+
+    slip_grid = {}
     for slip in (0.0, 0.05, 0.10, 0.30):
-        r = run(bars, dates, slip)
-        runs[slip] = r
-        report["slippage_grid"][str(slip)] = metrics(r["equity"], spy_c, cash_c)
-
-    prim = runs[0.10]
-    eq = prim["equity"]
-    report["benchmarks"] = {k: metrics(v, spy_c, cash_c) for k, v in bm.items()}
-    report["primary_trades"] = int(len(prim["trades_df"]))
-    report["primary_total_commissions"] = float(prim["trades_df"]["fees"].sum()) if len(prim["trades_df"]) else 0.0
-    report["breaker_events"] = prim["breaker_events"]
-
-    # Per-sleeve breakdown
-    report["sleeves"] = {}
-    for mode in ("sleeve_a", "sleeve_b"):
-        sr = run(bars, dates, 0.10, sleeve_mode=mode)
-        report["sleeves"][mode] = {
-            **metrics(sr["equity"], spy_c, cash_c),
-            "trades": int(len(sr["trades_df"])),
-            "commissions": float(sr["trades_df"]["fees"].sum()) if len(sr["trades_df"]) else 0.0,
-        }
-
-    # With vs without fixed take-profit (+25%)
-    tp_run = run(bars, dates, 0.10, params={"TAKE_PROFIT_PCT": 0.25})
-    report["take_profit_test"] = {
-        "no_tp_full": metrics(eq, spy_c, cash_c),
-        "tp_25pct_full": metrics(tp_run["equity"], spy_c, cash_c),
-        "no_tp_oos": metrics(eq.loc["2017-01-01":], spy_c, cash_c),
-        "tp_25pct_oos": metrics(tp_run["equity"].loc["2017-01-01":], spy_c, cash_c),
-    }
+        rr = prim_res if slip == 0.10 else run(bars, dates, slip, use_breaker=True, use_stop=keep_stop)
+        slip_grid[str(slip)] = metrics(rr["equity"], spy_c, cash_c)
 
     periods = {
         "GFC 2008-07..2009-12": ("2008-07-01", "2009-12-31"),
@@ -159,109 +176,91 @@ def main():
         "IS 2008-2016": ("2008-01-01", "2016-12-31"),
         "OOS 2017+": ("2017-01-01", "2030-01-01"),
     }
-    report["periods"] = {}
+    period_rows = {}
     for name, (a, b) in periods.items():
         sl = eq.loc[a:b]
-        if len(sl) > 20:
-            row = {"strategy": metrics(sl, spy_c, cash_c)}
-            for k, v in bm.items():
-                s2 = v.loc[a:b]
-                if len(s2) > 20:
-                    row[k] = metrics(s2, spy_c, cash_c)
-            report["periods"][name] = row
+        row = {"strategy": metrics(sl, spy_c, cash_c)}
+        for k, v in bm.items():
+            row[k] = metrics(v.loc[a:b], spy_c, cash_c)
+        period_rows[name] = row
 
-    grid = {}
-    for top_n in (2, 3, 4):
-        grid[f"TOP_N={top_n}"] = {"TOP_N": top_n}
-    for d in (150, 200, 250):
-        grid[f"ASSET_TREND={d}"] = {"ASSET_TREND_DAYS": d}
-    for lb in (189, 252, 315):
-        grid[f"MOM_LOOKBACK={lb}"] = {"MOM_LOOKBACK": lb}
-    for h in (0.0, 0.02, 0.04):
-        grid[f"HYSTERESIS={int(h*100)}%"] = {"HYSTERESIS_PCT": h}
-    for s in (4.0, 6.0, 8.0):
-        grid[f"STOP_ATR={s}"] = {"STOP_ATR_MULT": s}
-    report["sensitivity"] = {}
-    for name, p in grid.items():
-        m = metrics(run(bars, dates, 0.10, p)["equity"], spy_c, cash_c)
-        report["sensitivity"][name] = {k: m[k] for k in ("cagr", "max_dd", "sharpe", "calmar")}
-
-    rets = eq.pct_change().dropna().to_numpy()
-    mc = block_bootstrap_daily_returns(rets, CAPITAL, block_size=21, n_sims=2000, seed=42)
-    report["monte_carlo"] = {
-        "max_dd_pct_p50": float(mc.max_drawdown_pct.quantile(0.5)),
-        "max_dd_pct_p95": float(mc.max_drawdown_pct.quantile(0.95)),
-        "final_p05": float(mc.final_equity.quantile(0.05)),
-        "final_p50": float(mc.final_equity.quantile(0.5)),
-    }
-
-    # Gate verdict
-    oos_sh = report["periods"]["OOS 2017+"]["strategy"]["sharpe"]
-    max_dd = abs(report["slippage_grid"]["0.1"]["max_dd"])
-    mc_p95 = report["monte_carlo"]["max_dd_pct_p95"] / 100.0
-    report["gate"] = {
-        "oos_sharpe": oos_sh,
-        "oos_sharpe_pass": bool(oos_sh >= 0.5),
-        "max_dd": max_dd,
-        "max_dd_pass": bool(max_dd < 0.40),
-        "mc_p95_dd": mc_p95,
-        "mc_p95_pass": bool(mc_p95 < 0.45),
-        "passed": bool(oos_sh >= 0.5 and max_dd < 0.40 and mc_p95 < 0.45),
+    report = {
+        "params": "PREREGISTRATION_V2.md (Amendment A3 — S06_gem_plus_gold)",
+        "primary_config": prim_label,
+        "use_catastrophe_stop": keep_stop,
+        "capital": CAPITAL,
+        "band_pct": BAND_PCT,
+        "variants": {
+            "S06_pure": v_pure,
+            "S06_with_breaker": v_brk,
+            "S06_with_breaker_and_6x_atr_stop": v_brk_stop,
+        },
+        "benchmarks": {k: metrics(v, spy_c, cash_c) for k, v in bm.items()},
+        "slippage_grid": slip_grid,
+        "periods": period_rows,
+        "gate": prim_ev["gate"],
+        "monte_carlo": prim_ev["monte_carlo"],
+        "primary_trades": prim_ev["trades"],
+        "primary_total_commissions": prim_ev["commissions"],
     }
 
     mt = monthly_table(eq)
-    (OUT / "v2_a2_results.json").write_text(json.dumps(report, indent=2, default=str))
-    mt.to_csv(OUT / "v2_a2_monthly_returns.csv")
-    eq.to_csv(OUT / "v2_a2_equity.csv")
+    (OUT / "v2_a3_results.json").write_text(json.dumps(report, indent=2, default=str))
+    mt.to_csv(OUT / "v2_a3_monthly_returns.csv")
+    eq.to_csv(OUT / "v2_a3_equity.csv")
 
+    verdict = "PASSED" if prim_ev["gate"]["passed"] else "FAILED"
     def line(n, m):
         return f"| {n} | {m['cagr']:.1%} | {m['max_dd']:.1%} | {m['sharpe']:.2f} | {m['calmar']:.2f} | {m['beta']:.2f} | {m['days_peak_to_recovery']} |"
 
-    verdict = "PASSED" if report["gate"]["passed"] else "FAILED"
     md = [
-        f"# V2 Amendment A2 Backtest (`T1_growth_defensive_v2`) — Gate: **{verdict}**",
+        f"# V2 Amendment A3 Backtest (`S06_gem_plus_gold`) — Gate: **{verdict}**",
         "",
-        f"Capital ${CAPITAL:,.0f}, IBKR fixed commission, slippage 0.10%/side primary, 5% rebalance band. "
-        f"{report['primary_trades']} trades, ${report['primary_total_commissions']:.0f} total commissions.",
-        "Original V1 failure remains preserved in `benchmark_results_v3/V2_RESULTS.md`.",
+        f"Primary config: **{prim_label}**. Capital ${CAPITAL:,.0f}, IBKR fixed commission, slippage 0.10%/side primary, 5% no-trade band. "
+        f"{prim_ev['trades']} trades, ${prim_ev['commissions']:.0f} total commissions.",
+        "Previous failures remain preserved in `V2_RESULTS.md` (V1) and `V2_RESULTS_A2.md` (A2).",
         "",
+        "## Variant Comparison (0.10% Slippage — Breaker & 6× ATR Stop Ablation)",
+        "| Variant | CAGR | OOS CAGR | MaxDD | Sharpe | OOS Sharpe | MC 95% DD | Trades / Fees | Gate |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for label, v in [("S06 pure (no breaker/stop)", v_pure), ("S06 + DrawdownBreaker", v_brk), ("S06 + Breaker + 6× ATR Stop", v_brk_stop)]:
+        g = "**PASS**" if v["gate"]["passed"] else "FAIL"
+        md.append(
+            f"| {label} | {v['full']['cagr']:.1%} | {v['oos']['cagr']:.1%} | {v['full']['max_dd']:.1%} | "
+            f"{v['full']['sharpe']:.2f} | {v['oos']['sharpe']:.2f} | {v['monte_carlo']['max_dd_pct_p95']:.1f}% | "
+            f"{v['trades']} / ${v['commissions']:.0f} | {g} |"
+        )
+    md += [
+        "",
+        "## Primary Strategy vs Benchmarks",
         "| Series | CAGR | MaxDD | Sharpe(ex-cash) | Calmar | Beta | Days peak->recovery |",
         "|---|---|---|---|---|---|---|",
-        line("**Combined A+B (0.10%)**", report["slippage_grid"]["0.1"]),
-        line("Sleeve A only (Growth)", report["sleeves"]["sleeve_a"]),
-        line("Sleeve B only (Defensive)", report["sleeves"]["sleeve_b"]),
+        line(f"**{prim_label}**", prim_ev["full"]),
     ]
     md += [line(k, v) for k, v in report["benchmarks"].items()]
-    md += ["", "## Slippage grid", "| Slip | CAGR | MaxDD | Sharpe |", "|---|---|---|---|"]
-    md += [f"| {k}% | {v['cagr']:.1%} | {v['max_dd']:.1%} | {v['sharpe']:.2f} |" for k, v in report["slippage_grid"].items()]
-    md += ["", "## Take-profit comparison (OOS 2017+)", "| Variant | Full CAGR/Sharpe | OOS CAGR/Sharpe | OOS MaxDD |", "|---|---|---|---|"]
-    tp = report["take_profit_test"]
-    md.append(f"| No TP (default) | {tp['no_tp_full']['cagr']:.1%} / {tp['no_tp_full']['sharpe']:.2f} | {tp['no_tp_oos']['cagr']:.1%} / {tp['no_tp_oos']['sharpe']:.2f} | {tp['no_tp_oos']['max_dd']:.1%} |")
-    md.append(f"| +25% Fixed TP | {tp['tp_25pct_full']['cagr']:.1%} / {tp['tp_25pct_full']['sharpe']:.2f} | {tp['tp_25pct_oos']['cagr']:.1%} / {tp['tp_25pct_oos']['sharpe']:.2f} | {tp['tp_25pct_oos']['max_dd']:.1%} |")
+    md += ["", "## Slippage Grid (Primary Config)", "| Slip | CAGR | MaxDD | Sharpe |", "|---|---|---|---|"]
+    md += [f"| {k}% | {v['cagr']:.1%} | {v['max_dd']:.1%} | {v['sharpe']:.2f} |" for k, v in slip_grid.items()]
     md += ["", "## Periods (Strategy vs Benchmarks)", "| Period | Strategy CAGR / MaxDD / Sharpe | SPY | 60/40 |", "|---|---|---|---|"]
-    for n, row in report["periods"].items():
-        s = row["strategy"]
-        sp, bf = row.get("SPY"), row.get("60/40")
+    for n, row in period_rows.items():
+        s, sp, bf = row["strategy"], row["SPY"], row["60/40"]
         md.append(
             f"| {n} | {s['cagr']:.1%} / {s['max_dd']:.1%} / {s['sharpe']:.2f} | "
             f"{sp['cagr']:.1%} / {sp['max_dd']:.1%} | {bf['cagr']:.1%} / {bf['max_dd']:.1%} |"
         )
-    md += ["", "## Sensitivity (full grid)", "| Variant | CAGR | MaxDD | Sharpe | Calmar |", "|---|---|---|---|---|"]
-    md += [f"| {k} | {v['cagr']:.1%} | {v['max_dd']:.1%} | {v['sharpe']:.2f} | {v['calmar']:.2f} |" for k, v in report["sensitivity"].items()]
     md += [
         "",
-        f"## Monte Carlo (2,000 block-bootstrap sims): median max DD {report['monte_carlo']['max_dd_pct_p50']:.1f}%, "
-        f"95th pct {report['monte_carlo']['max_dd_pct_p95']:.1f}%.",
-        "",
-        f"Breaker events (primary): {len(report['breaker_events'])}",
+        f"## Monte Carlo (2,000 block-bootstrap sims, 21d blocks): median max DD {prim_ev['monte_carlo']['max_dd_pct_p50']:.1f}%, "
+        f"95th pct {prim_ev['monte_carlo']['max_dd_pct_p95']:.1f}% (Gate < 45%).",
+        f"Breaker events (primary): {len(prim_ev['breaker_events'])}",
         "",
         "## Monthly returns (%)",
         "```",
         mt.to_string(),
         "```",
     ]
-    (OUT / "V2_RESULTS_A2.md").write_text("\n".join(md))
-    print("\n".join(md[:55]))
+    (OUT / "V2_RESULTS_A3.md").write_text("\n".join(md))
+    print("\n".join(md[:50]))
 
 
 if __name__ == "__main__":

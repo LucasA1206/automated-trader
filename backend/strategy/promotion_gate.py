@@ -33,7 +33,7 @@ MIN_PAPER_DAYS = 56          # 8 weeks
 MIN_PAPER_REBALANCES = 2
 MAX_TRACKING_ERROR = 0.015   # 1.5% annualised
 PROMOTION_RECORD_KEY = "live_promotion_record_json"
-DEFAULT_BACKTEST_JSON = Path(__file__).resolve().parents[2] / "benchmark_results_v3" / "v2_a2_results.json"
+DEFAULT_BACKTEST_JSON = Path(__file__).resolve().parents[2] / "benchmark_results_v3" / "v2_a3_results.json"
 
 
 @dataclass

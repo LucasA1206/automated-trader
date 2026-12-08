@@ -27,20 +27,21 @@ from strategy.breaker import DrawdownBreaker
 from strategy.data_providers import ProviderChain, get_provider_chain
 from strategy.data_validation import validate_for_rebalance
 from strategy.fred_provider import FredProvider, get_cash_hurdle
+from strategy.gem_gold_strategy import STRATEGY_NAME, GemGoldStrategy
 from strategy.reconciliation import RECON_HALT_KEY, ensure_protective_stops
 from strategy.strategy_base import DataView, PortfolioState
-from strategy.tiered_strategy import TieredTrendStrategy
 from strategy.tiers import select_tier
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_STRATEGY_NAME = "T1_growth_defensive_v2"
+DEFAULT_STRATEGY_NAME = STRATEGY_NAME
 BREAKER_STATE_KEY = "drawdown_breaker_state_json"
 DOMAIN_SETTING_KEY = "active_universe_domain"
 EXECUTED_KEYS_SETTING = "executed_order_keys_json"
 REBALANCE_LOG_KEY = "rebalance_execution_log_json"
+SLOTS_SNAPSHOT_KEY = "s06_slots_snapshot_json"
 KILL_SWITCH_KEY = "kill_switch_halted"
-NO_TRADE_BAND = 0.05  # 5% pre-registered in Amendment A2
+NO_TRADE_BAND = 0.05  # 5% pre-registered in Amendment A3
 MIN_ORDER_USD = 100.0
 
 
@@ -232,11 +233,12 @@ class AutomatedExecutor:
 
         # 2. Tier & universe domain selection (US$60k switch on rebalance day only)
         plan = select_tier(nlv)
+        is_rebal = force_rebalance or (as_of.month != expected_last_bar_date.month)
         current_domain = get_setting(db, DOMAIN_SETTING_KEY, um.US)
         dom_decision = um.choose_domain(
             nlv_usd=nlv,
             current_domain=current_domain,
-            is_rebalance_day=force_rebalance,
+            is_rebalance_day=is_rebal,
             verify_tradability=lambda inst: client.check_tradability(inst.symbol, inst.exchange, inst.currency).get("ok", False),
         )
         if dom_decision.changed:
@@ -254,12 +256,9 @@ class AutomatedExecutor:
                 cooldown_minutes=60,
             )
 
-        # 3. Load & validate market data fail-closed
+        # 3. Load & validate market data fail-closed (7 slots for S06_gem_plus_gold)
         needed_insts = um.resolve(current_domain)
-        needed_syms = [
-            inst.symbol for slot, inst in needed_insts.items()
-            if slot not in um.LEVERAGED_SLOTS
-        ]
+        needed_syms = [inst.symbol for inst in needed_insts.values()]
         if bars_override is not None:
             bars = bars_override
         else:
@@ -292,23 +291,28 @@ class AutomatedExecutor:
             log_event(db, "rebalance", f"Skipped rebalance on {as_of}: {msg}", "WARNING")
             return {"status": "skipped_bad_data", "failures": val.failures}
 
-        # 4. Run strategy with persisted breaker & FRED cash hurdle
+        # 4. Run S06_gem_plus_gold with persisted breaker & FRED cash hurdle
         breaker_state = _load_json_setting(db, BREAKER_STATE_KEY, None)
         breaker = DrawdownBreaker(state=breaker_state)
         prev_level = breaker.level
-        strat = TieredTrendStrategy(domain=current_domain, plan=plan, breaker=breaker)
+        as_of_ts = pd.Timestamp(expected_last_bar_date)
+        strat = GemGoldStrategy(
+            domain=current_domain,
+            breaker=breaker,
+            use_breaker=True,
+            use_catastrophe_stop=False,  # disabled: A3 ablation showed 6x ATR stop failed MC gate (46.1% vs 43.4%)
+            rebalance_signal_dates={expected_last_bar_date} if is_rebal else set(),
+        )
         hurdle, hurdle_src = get_cash_hurdle(bars, fred=self.fred)
         strat.hurdle_override = hurdle if hurdle_src != "none" else None
 
-        as_of_ts = pd.Timestamp(expected_last_bar_date)
         dv = DataView(bars=bars, as_of=as_of_ts)
-        if force_rebalance:
-            # Force rebalance evaluation even if mid-month (e.g. paper test rebalance)
-            strat._is_rebalance_day = lambda _dv: True  # type: ignore[method-assign]
         p_state = PortfolioState(as_of=as_of, cash=cash, equity=nlv, positions=positions)
         target = strat.generate_targets(as_of_ts, dv, p_state)
+        slots_snapshot = strat.evaluate_slot_snapshot(dv, hurdle if hurdle_src != "none" else None)
 
         _save_json_setting(db, BREAKER_STATE_KEY, breaker.to_dict())
+        _save_json_setting(db, SLOTS_SNAPSHOT_KEY, {"as_of": expected_last_bar_date.isoformat(), "hurdle": hurdle, "hurdle_source": hurdle_src, "slots": slots_snapshot})
         _sync_derisk_tables(db, breaker, prev_level)
 
         if target.hold_existing and not force_rebalance:

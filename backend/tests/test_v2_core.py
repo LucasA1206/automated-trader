@@ -14,8 +14,9 @@ from strategy.breaker import DrawdownBreaker
 from strategy.data_providers import MarketDataProvider, ProviderChain
 from strategy.data_validation import validate_for_rebalance
 from strategy.fred_provider import FredProvider, get_cash_hurdle
+from strategy.gem_gold_strategy import GemGoldStrategy
+from strategy.harness import HarnessEngine, verify_truncation_invariance
 from strategy.strategy_base import DataView, PortfolioState
-from strategy.tiered_strategy import TieredTrendStrategy
 from strategy.tiers import select_tier
 
 
@@ -199,54 +200,81 @@ def _view(drifts, as_of=None):
     return DataView(bars, as_of)
 
 
-ALL_UP = {k: 0.0008 for k in ["EQ_US_LARGE", "EQ_NASDAQ", "EQ_TECH", "EQ_INTL", "EQ_EM", "GOLD", "BOND_INT"]} | {"TBILL": 0.0001}
+ALL_UP = {k: 0.0008 for k in ["EQ_US_LARGE", "EQ_US_GROWTH", "EQ_INTL_DEV", "EQ_EM", "GOLD", "BOND_INT"]} | {"CASH": 0.0001}
 
 
 def _ps(equity=5000.0, positions=None):
     return PortfolioState(as_of=date(2025, 7, 1), cash=equity, equity=equity, positions=positions or {})
 
 
-def test_strategy_rebalance_day_allocates_sleeves_and_sums_to_one():
+def test_s06_rebalance_allocates_top2_50_50_and_sums_to_one():
     dv = _view(ALL_UP)
-    idx = dv.history("SPY").index
-    assert idx[-1].month != idx[-2].month
-    t = TieredTrendStrategy().generate_targets(dv.as_of, dv, _ps())
+    as_of = dv.as_of
+    s = GemGoldStrategy(rebalance_signal_dates={as_of})
+    t = s.generate_targets(as_of, dv, _ps())
     w = t.target_weights
     assert sum(w.values()) == pytest.approx(1.0)
-    growth = sum(v for s, v in w.items() if s in {"SPY", "QQQ", "XLK", "EFA", "EEM"})
-    assert growth <= 0.75 + 1e-9
-    assert sum(1 for s in w if s in {"SPY", "QQQ", "XLK", "EFA", "EEM"}) <= 3
-    assert "QLD" not in w                      # leverage ships disabled
-    assert all(v >= 0 for v in w.values())
-    assert w.get("GLD", 0) <= 0.125 + 1e-9 and w.get("IEF", 0) <= 0.125 + 1e-9
-    assert all(s in t.reasons for s in w)      # every weight traceable to a rule
-    assert all(t.stop_prices[s] > 0 for s in t.stop_prices) and "BIL" not in t.stop_prices
+    assert len(w) == 2
+    assert all(v == pytest.approx(0.50) for v in w.values())
+    assert all(k in {"SPY", "QQQ", "EFA", "EEM", "GLD"} for k in w)
+    assert all(k in t.reasons for k in w)
 
 
-def test_strategy_downtrend_goes_to_tbill():
-    down = {k: -0.001 for k in ALL_UP} | {"TBILL": 0.0001}
-    dv = _view(down)
-    w = TieredTrendStrategy().generate_targets(dv.as_of, dv, _ps()).target_weights
-    assert w == {"BIL": pytest.approx(1.0)}
+def test_s06_downtrend_routes_to_safe_haven_ief_or_bil():
+    # All risk-on down, IEF up -> 100% IEF
+    mixed = {k: -0.001 for k in um.RISK_ON_SLOTS} | {"BOND_INT": 0.0006, "CASH": 0.0001}
+    dv = _view(mixed)
+    s = GemGoldStrategy(rebalance_signal_dates={dv.as_of})
+    assert s.generate_targets(dv.as_of, dv, _ps()).target_weights == {"IEF": pytest.approx(1.0)}
+
+    # All risk-on AND IEF down -> 100% BIL
+    all_down = {k: -0.001 for k in um.RISK_ON_SLOTS + ["BOND_INT"]} | {"CASH": 0.0001}
+    dv2 = _view(all_down)
+    s2 = GemGoldStrategy(rebalance_signal_dates={dv2.as_of})
+    assert s2.generate_targets(dv2.as_of, dv2, _ps()).target_weights == {"BIL": pytest.approx(1.0)}
 
 
-def test_strategy_l2_breaker_means_no_growth_and_l3_flattens():
+def test_s06_breaker_l1_l2_l3_and_mid_month_hold():
     dv = _view(ALL_UP)
-    s = TieredTrendStrategy()
+    # Non-rebalance day -> hold_existing=True (zero mid-month churn)
+    s_hold = GemGoldStrategy(rebalance_signal_dates=set())
+    t_hold = s_hold.generate_targets(dv.as_of, dv, _ps(5000, {"SPY": 5}))
+    assert t_hold.hold_existing is True
+
+    # Breaker L2 -> no risk-on; Breaker L3 -> flatten
+    s = GemGoldStrategy(rebalance_signal_dates={dv.as_of})
     s.breaker.update("x", 10_000, True)
-    t = s.generate_targets(dv.as_of, dv, _ps(equity=7_000))   # 30% dd -> L2
+    t2 = s.generate_targets(dv.as_of, dv, _ps(equity=7_000))  # 30% dd -> L2
     assert s.breaker.level == 2
-    assert not any(k in t.target_weights for k in ["SPY", "QQQ", "XLK", "EFA", "EEM"])
+    assert not any(k in t2.target_weights for k in {"SPY", "QQQ", "EFA", "EEM", "GLD"})
     t3 = s.generate_targets(dv.as_of, dv, _ps(equity=5_000))  # 50% dd -> L3
     assert t3.target_weights == {} and s.breaker.level == 3
 
 
-def test_strategy_mid_month_exit_by_rule_when_trend_breaks_and_no_new_buys():
+def test_s06_zero_lookahead_truncation_invariance_and_slot_snapshot():
     dv = _view(ALL_UP)
-    # shift as_of one bar earlier => same month as previous bar => non-rebalance day
-    as_of = dv.history("SPY").index[-2]
-    dv2 = DataView({s: dv.history(s) for s in dv.symbols()}, as_of)
-    spy_px = float(dv2.history("SPY")["Close"].iloc[-1])
-    t = TieredTrendStrategy().generate_targets(as_of, dv2, _ps(5000, {"SPY": 10}))
-    assert t.target_weights.get("SPY", 0) == pytest.approx(10 * spy_px / 5000)  # held, not resized
-    assert "QQQ" not in t.target_weights                                         # no new buys mid-month
+    bars = {s: dv.history(s) for s in dv.symbols()}
+    as_of = bars["SPY"].index[-50]
+    s = GemGoldStrategy(rebalance_signal_dates={as_of})
+    assert verify_truncation_invariance(s, bars, as_of, _ps()) is True
+    snap = s.evaluate_slot_snapshot(dv)
+    assert len(snap) == 7 and {r["symbol"] for r in snap} == {"SPY", "QQQ", "EFA", "EEM", "GLD", "IEF", "BIL"}
+
+
+def test_harness_5pct_no_trade_band_skips_small_trims():
+    dv = _view(ALL_UP)
+    bars = {s: dv.history(s) for s in dv.symbols()}
+    dates = bars["SPY"].index[-10:]
+    # Dummy strategy requesting 52% SPY / 48% BIL on day 1, then 50% / 50% on day 2 (2% delta < 5% band)
+    class _TinyDelta:
+        name = "tiny"
+        def __init__(self):
+            self.n = 0
+        def generate_targets(self, as_of, dv_, ps_):
+            self.n += 1
+            w = {"SPY": 0.52, "BIL": 0.48} if self.n == 1 else {"SPY": 0.50, "BIL": 0.50}
+            return TargetPortfolio(as_of=as_of.date(), target_weights=w)
+    from strategy.strategy_base import TargetPortfolio
+    res = HarnessEngine(initial_capital=5000.0, no_trade_band_pct=5.0).run(_TinyDelta(), bars, dates, rebalance_dates={dates[1], dates[2]})
+    # Only initial buys on day 1; day 2 2% trim skipped by 5% band
+    assert all(d == dates[1].strftime("%Y-%m-%d") for d in res["trades_df"]["date"])

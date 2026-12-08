@@ -1,12 +1,9 @@
 {
   "6": "Batch OHLCV Downloader & Cache",
-  "8": "Docker Infrastructure & Compose",
   "14": "Market Breadth & Sector Leadership",
   "17": "API Alpha & System Logs Endpoints",
   "19": "Backtest Engine & Historical Simulation",
   "23": "Trailing Breakeven Stop Tests",
-  "36": "Portfolio Metrics & Settings API",
-  "43": "HTTP Resiliency & Retries",
   "44": "Next.js Environment Declarations",
   "46": "Strategy Package Metadata",
   "49": "Live Trading Checklist & Killswitch",

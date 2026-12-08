@@ -37,3 +37,23 @@ git show pre-rebuild-v2:<path>
 | `frontend/components/AIAnalysisTab.tsx` | Legacy AI stock picks & scan candidate UI. | Removed (read-only monitoring in `PortfolioTab.tsx`) |
 | `backend/tests/test_phase2_market_state.py` … `test_phase_alignment_and_calendar.py` (8 files) | Tests exclusively covering deleted legacy scan/score/approval modules. | `backend/tests/test_v2_core.py`, `backend/tests/test_v2_execution_and_gates.py` |
 | Legacy DB tables (`ai_picks`, `scan_results`, `shadow_evaluations`) | Archived & dropped via explicit SQL migration (never dropped silently). | `backend/migrations/001_retire_legacy_tables.sql` |
+
+## S06 Cleanup Deletions (Recoverable via `pre-s06-cleanup`)
+
+All files removed during the `S06_gem_plus_gold` switch and cleanup remain recoverable via:
+
+```bash
+git show pre-s06-cleanup:<path>
+```
+
+| Path | Reason | Replacement |
+| :--- | :--- | :--- |
+| `backend/strategy/tiered_strategy.py` | Superseded `T1_growth_defensive_v2` (failed A2 gate: 4.8% CAGR / 0.30 OOS Sharpe). | `backend/strategy/gem_gold_strategy.py` (`S06_gem_plus_gold`) |
+| `backend/strategy/candidates.py` | Old Phase-2 S1–S4 candidates (zero live references). | `gem_gold_strategy.py` |
+| `backend/strategy/baselines.py` | Legacy Phase-1 static baselines (inlined S06 A3 baseline in `weekly_report.py`). | `weekly_report.py` |
+| `backend/strategy/sector_map.py` | Legacy stock sector map (zero live references). | Retired |
+| `backend/strategy/market_state.py` | Legacy scanner regime/breadth/earnings checks (zero live references). | Retired |
+| `backend/strategy/risk_engine.py` | Superseded by equity-curve `DrawdownBreaker` + `AutomatedExecutor`. | `breaker.py` + `executor.py` |
+| `backend/strategy/ai_layer.py` | Unused Gemini/DeepSeek candidate veto module (zero live references). | Retired |
+| `backend/benchmark/run_all.py`, `run_phase2.py`, `run_phase3_admission.py`, `simulator.py`, `benchmarks.py` | Superseded Phase 1–3 benchmark scripts. | `backend/benchmark/run_v2.py` & `run_16_strategies.py` |
+| `backend/tests/test_phase2_candidates.py`, `test_regime_failsafe.py` | Tests exclusively covering deleted `candidates.py` and `risk_engine.py`. | `backend/tests/test_v2_core.py`, `test_v2_execution_and_gates.py` |

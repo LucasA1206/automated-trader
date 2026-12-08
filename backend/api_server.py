@@ -969,6 +969,7 @@ def get_strategy_status(db: Session = Depends(get_db)):
         DOMAIN_SETTING_KEY,
         KILL_SWITCH_KEY,
         REBALANCE_LOG_KEY,
+        SLOTS_SNAPSHOT_KEY,
     )
     from strategy.promotion_gate import PROMOTION_RECORD_KEY, evaluate_promotion_gate
     from strategy.reconciliation import RECON_HALT_KEY, RECON_LAST_KEY
@@ -990,6 +991,7 @@ def get_strategy_status(db: Session = Depends(get_db)):
     plan = select_tier(last_nlv)
     rate_info = get_fx_rate()
     promo_eval = evaluate_promotion_gate(db).to_dict()
+    slots_snapshot = _j(SLOTS_SNAPSHOT_KEY, None)
 
     return {
         "active_strategy": DEFAULT_STRATEGY_NAME,
@@ -1000,8 +1002,9 @@ def get_strategy_status(db: Session = Depends(get_db)):
         "reconciliation_halted": get_setting(db, RECON_HALT_KEY, "false").lower() == "true",
         "reconciliation_last": _j(RECON_LAST_KEY, None),
         "tier": plan.tier,
-        "sleeve_targets": {"A_growth": plan.sleeve_a, "B_defensive": plan.sleeve_b, "C_premium": plan.sleeve_c_enabled, "D_trend": plan.sleeve_d_enabled},
+        "tier2_ready": {"C_premium": plan.sleeve_c_enabled, "D_trend": plan.sleeve_d_enabled},
         "universe_domain": get_setting(db, DOMAIN_SETTING_KEY, um.US),
+        "slots_snapshot": slots_snapshot,
         "breaker": _j(BREAKER_STATE_KEY, {"level": 0, "hard_peak": 0.0, "rebased_peak": 0.0, "days_at_level": 0, "events": []}),
         "promotion_gate": promo_eval,
         "promotion_record": _j(PROMOTION_RECORD_KEY, None),

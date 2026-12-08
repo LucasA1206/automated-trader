@@ -25,11 +25,11 @@ The reconciliation state of a held position's protective stop at the broker: `li
 _Avoid_: stop state, stop health, protection flag
 
 **ActiveStrategy**:
-The configured strategy selector. Defaults to `T1_growth_defensive_v2` (active automatically in paper mode from the first run).
+The configured strategy selector. Defaults to `S06_gem_plus_gold` (Global Dual Momentum + Gold, Amendment A3), active automatically in paper mode from the first run.
 _Avoid_: strategy_mode, paper_strategy
 
 **Sleeve**:
-An independent return-source sub-portfolio within the systematic trader: `A-Growth` (momentum/trend ETFs), `B-Defensive` (gold + intermediate bonds with 10-month SMA filter), `C-Premium` (Tier 2 put credit spreads), and `D-Trend` (Tier 2 micro-futures trend following).
+A future Tier-2 sub-portfolio (`C-Premium` put credit spreads at ≥ US$50k, `D-Trend` micro-futures at ≥ US$100k, gated by runtime IBKR permission checks in `tier2_sleeves.py`). Tier 1 runs the unified 7-slot `S06_gem_plus_gold` allocation (Top-2 Risk-On + Safe-Haven).
 _Avoid_: bucket, sub-strategy, leg
 
 **CapitalTier**:
