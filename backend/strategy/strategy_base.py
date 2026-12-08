@@ -29,8 +29,10 @@ class TargetPortfolio:
     as_of: date
     target_weights: dict[str, float]
     stop_prices: dict[str, float] = field(default_factory=dict)
+    target_prices: dict[str, float] = field(default_factory=dict)
     reasons: dict[str, str] = field(default_factory=dict)
     data_timestamps: dict[str, str] = field(default_factory=dict)
+    hold_existing: bool = False
 
 
 class DataView:

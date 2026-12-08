@@ -36,3 +36,13 @@ Locked 2026-12-08. These are design values, not tuned. Changing one after result
 - Sensitivity grid (reported in full, not selected from): TOP_N {2,3,4}; asset trend {150,200,250}d; momentum lookback {189,252,315}d.
 - 60/40 benchmark: SPY/IEF rebalanced monthly. Cash benchmark: BIL.
 - Leveraged ETF rule ships disabled: the cache has no QLD/TQQQ history.
+
+**A2 (2026-12-08, after V1 failed the gate; V1 failure remains on record in `benchmark_results_v3/V2_RESULTS.md`):** structural redesign to eliminate daily whipsaw and $1-minimum commission drag on a US$5,000 account (`T1_growth_defensive_v2`). Locked before running the A2 backtest:
+- **Cadence**: monthly rebalance on the first trading day of each calendar month (decision on prior month-end close, order at next open). No mid-month trend/momentum exits for unleveraged ETFs. Mid-month exits occur *only* via protective GTC catastrophe stops, drawdown breaker escalation (L1/L2/L3), or leveraged-ETF daily trend/vol breaks (when leverage is enabled).
+- **Trend hysteresis**: entry requires `Close > SMA` (200d for Sleeve A & SPY index filter; 210d for Sleeve B). Existing holdings stay passing while `Close >= 0.98 * SMA` (2% exit buffer).
+- **Volatility estimator for momentum ranking & inverse-vol sizing**: 63-day annualised realised volatility (smoother than 20d EWMA, lower monthly turnover).
+- **Protective GTC stop-loss**: `6.0 × ATR(20)` below entry (catastrophe stop; replaces `3.0 × ATR(20)` which stopped out normal pullbacks).
+- **Rebalance no-trade band**: skip partial trims/top-ups smaller than 5% of portfolio equity (full exits and new entries always execute).
+- **Take-profit test**: evaluate no take-profit (default) vs fixed +25% take-profit on OOS to verify whether TP helps or hurts.
+- **Sensitivity grid (full grid reported, none selected)**: `TOP_N {2,3,4}`, `ASSET_TREND_DAYS {150,200,250}`, `MOM_LOOKBACK {189,252,315}`, `HYSTERESIS {0%,2%,4%}`, `STOP_ATR_MULT {4,6,8}`.
+- **Gate unchanged**: OOS (2017–2026) Sharpe ≥ 0.5, full-period max DD < 40%, Monte Carlo 95th-pct max DD < 45%.

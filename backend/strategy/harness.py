@@ -101,6 +101,7 @@ class HarnessEngine:
         positions: dict[str, int] = {}
         entry_prices: dict[str, float] = {}
         stop_prices: dict[str, float] = {}
+        target_prices: dict[str, float] = {}
         trades: list[dict] = []
         eq_vals: list[float] = []
         unimplementable_rebalances = 0
@@ -144,6 +145,7 @@ class HarnessEngine:
                     bar_high=hi_i,
                     bar_low=lo_i,
                     stop_price=stop_prices.get(sym),
+                    target_price=target_prices.get(sym),
                     stop_slippage_pct=self.stop_slippage_pct,
                     gap_stop_slippage_pct=self.gap_stop_slippage_pct,
                 )
@@ -161,6 +163,7 @@ class HarnessEngine:
                     positions.pop(sym, None)
                     entry_prices.pop(sym, None)
                     stop_prices.pop(sym, None)
+                    target_prices.pop(sym, None)
 
             # 2. Rebalance at dt Open if sig_dt (or dt) is a scheduled rebalance
             if dt in rebalance_dates:
@@ -181,76 +184,83 @@ class HarnessEngine:
                 )
                 dv = DataView(bars, as_of=sig_dt, sector_map=sector_map)
                 target: TargetPortfolio = strategy.generate_targets(sig_dt, dv, p_state)
+                if target.hold_existing:
+                    total_rebalances -= 1
+                    desired_sh = None
+                else:
+                    # Compute whole-share targets
+                    desired_sh = {}
+                    any_unimplementable = False
+                    for sym, w in target.target_weights.items():
+                        if w <= 0 or sym not in bars or dt not in bars[sym].index:
+                            continue
+                        op = float(bars[sym].loc[dt, "Open"])
+                        if op <= 0 or math.isnan(op):
+                            continue
+                        buy_px = op * (1.0 + slip)
+                        sh_tgt = int((sizing_base * w) // buy_px)
+                        if sh_tgt == 0 and (sizing_base * w) >= self.min_order_dollars:
+                            any_unimplementable = True
+                        elif sh_tgt > 0:
+                            desired_sh[sym] = sh_tgt
 
-                # Compute whole-share targets
-                desired_sh: dict[str, int] = {}
-                any_unimplementable = False
-                for sym, w in target.target_weights.items():
-                    if w <= 0 or sym not in bars or dt not in bars[sym].index:
-                        continue
-                    op = float(bars[sym].loc[dt, "Open"])
-                    if op <= 0 or math.isnan(op):
-                        continue
-                    buy_px = op * (1.0 + slip)
-                    sh_tgt = int((sizing_base * w) // buy_px)
-                    if sh_tgt == 0 and (sizing_base * w) >= self.min_order_dollars:
-                        any_unimplementable = True
-                    elif sh_tgt > 0:
-                        desired_sh[sym] = sh_tgt
-
-                if any_unimplementable:
-                    unimplementable_rebalances += 1
+                    if any_unimplementable:
+                        unimplementable_rebalances += 1
 
                 # Sells first
-                for sym in list(positions.keys()):
-                    cur = positions[sym]
-                    tgt = desired_sh.get(sym, 0)
-                    if cur > tgt and sym in bars and dt in bars[sym].index:
-                        qty = cur - tgt
-                        op = float(bars[sym].loc[dt, "Open"])
-                        sell_px = op * (1.0 - slip)
-                        small = tgt > 0 and sizing_base > 0 and (qty * sell_px) / sizing_base < self.no_trade_band
-                        if (qty * sell_px >= self.min_order_dollars or tgt == 0) and not small:
-                            comm = ibkr_fixed_commission(qty, sell_px)
-                            cash += qty * sell_px - comm
-                            pnl = (sell_px - entry_prices[sym]) * qty - comm
-                            realised_pnl_cum += pnl
-                            trades.append({
-                                "ticker": sym, "action": "SELL", "date": dt.strftime("%Y-%m-%d"),
-                                "shares": qty, "price": round(sell_px, 4), "fees": comm,
-                                "pnl": round(pnl, 4), "reason": "rebalance_trim",
-                            })
-                            if tgt == 0:
-                                positions.pop(sym, None)
-                                entry_prices.pop(sym, None)
-                                stop_prices.pop(sym, None)
-                            else:
-                                positions[sym] = tgt
+                if desired_sh is not None:
+                    for sym in list(positions.keys()):
+                        cur = positions[sym]
+                        tgt = desired_sh.get(sym, 0)
+                        if cur > tgt and sym in bars and dt in bars[sym].index:
+                            qty = cur - tgt
+                            op = float(bars[sym].loc[dt, "Open"])
+                            sell_px = op * (1.0 - slip)
+                            small = tgt > 0 and sizing_base > 0 and (qty * sell_px) / sizing_base < self.no_trade_band
+                            if (qty * sell_px >= self.min_order_dollars or tgt == 0) and not small:
+                                comm = ibkr_fixed_commission(qty, sell_px)
+                                cash += qty * sell_px - comm
+                                pnl = (sell_px - entry_prices[sym]) * qty - comm
+                                realised_pnl_cum += pnl
+                                trades.append({
+                                    "ticker": sym, "action": "SELL", "date": dt.strftime("%Y-%m-%d"),
+                                    "shares": qty, "price": round(sell_px, 4), "fees": comm,
+                                    "pnl": round(pnl, 4), "reason": "rebalance_trim",
+                                })
+                                if tgt == 0:
+                                    positions.pop(sym, None)
+                                    entry_prices.pop(sym, None)
+                                    stop_prices.pop(sym, None)
+                                    target_prices.pop(sym, None)
+                                else:
+                                    positions[sym] = tgt
 
-                # Buys second
-                for sym, tgt in desired_sh.items():
-                    cur = positions.get(sym, 0)
-                    if tgt > cur and sym in bars and dt in bars[sym].index:
-                        op = float(bars[sym].loc[dt, "Open"])
-                        buy_px = op * (1.0 + slip)
-                        if cur > 0 and sizing_base > 0 and ((tgt - cur) * buy_px) / sizing_base < self.no_trade_band:
-                            continue
-                        qty = min(tgt - cur, int(cash // buy_px))
-                        while qty > 0 and (qty * buy_px + ibkr_fixed_commission(qty, buy_px)) > cash:
-                            qty -= 1
-                        if qty > 0 and (qty * buy_px) >= self.min_order_dollars:
-                            comm = ibkr_fixed_commission(qty, buy_px)
-                            cash -= qty * buy_px + comm
-                            prev_cost = entry_prices.get(sym, 0.0) * cur
-                            entry_prices[sym] = (prev_cost + qty * buy_px) / (cur + qty)
-                            positions[sym] = cur + qty
-                            if sym in target.stop_prices:
-                                stop_prices[sym] = target.stop_prices[sym]
-                            trades.append({
-                                "ticker": sym, "action": "BUY", "date": dt.strftime("%Y-%m-%d"),
-                                "shares": qty, "price": round(buy_px, 4), "fees": comm,
-                                "pnl": 0.0, "reason": target.reasons.get(sym, "rebalance_buy"),
-                            })
+                    # Buys second
+                    for sym, tgt in desired_sh.items():
+                        cur = positions.get(sym, 0)
+                        if tgt > cur and sym in bars and dt in bars[sym].index:
+                            op = float(bars[sym].loc[dt, "Open"])
+                            buy_px = op * (1.0 + slip)
+                            if cur > 0 and sizing_base > 0 and ((tgt - cur) * buy_px) / sizing_base < self.no_trade_band:
+                                continue
+                            qty = min(tgt - cur, int(cash // buy_px))
+                            while qty > 0 and (qty * buy_px + ibkr_fixed_commission(qty, buy_px)) > cash:
+                                qty -= 1
+                            if qty > 0 and (qty * buy_px) >= self.min_order_dollars:
+                                comm = ibkr_fixed_commission(qty, buy_px)
+                                cash -= qty * buy_px + comm
+                                prev_cost = entry_prices.get(sym, 0.0) * cur
+                                entry_prices[sym] = (prev_cost + qty * buy_px) / (cur + qty)
+                                positions[sym] = cur + qty
+                                if sym in target.stop_prices:
+                                    stop_prices[sym] = target.stop_prices[sym]
+                                if sym in target.target_prices:
+                                    target_prices[sym] = target.target_prices[sym]
+                                trades.append({
+                                    "ticker": sym, "action": "BUY", "date": dt.strftime("%Y-%m-%d"),
+                                    "shares": qty, "price": round(buy_px, 4), "fees": comm,
+                                    "pnl": 0.0, "reason": target.reasons.get(sym, "rebalance_buy"),
+                                })
 
             # 3. End-of-day equity
             if self.fixed_capital_mode:
