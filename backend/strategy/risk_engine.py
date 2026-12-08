@@ -190,12 +190,13 @@ class RiskEngine:
         Returns: (allowed: bool, reason: str)
         If allowed=False, reason explains which circuit breaker triggered.
         """
-        # ── Gate -2: De-risking ladder hard gate ──────────────────────────────
+        # ── Gate -2: Drawdown breaker hard gate ──────────────────────────────
         eff_derisk_level = derisk_level
         if eff_derisk_level is None and db is not None:
             try:
-                from strategy.derisk_engine import get_derisk_state
-                eff_derisk_level = get_derisk_state(db).get("level", 0)
+                from models import DeRiskState
+                row = db.query(DeRiskState).order_by(DeRiskState.id.asc()).first()
+                eff_derisk_level = int(row.level) if row is not None else 0
             except Exception as exc:
                 logger.error("[RiskEngine] Failed to check de-risk level: %s", exc)
                 return False, "derisk_check_error: fail-safe block"
@@ -355,10 +356,11 @@ class RiskEngine:
         derisk_label = "Normal"
         if db is not None:
             try:
-                from strategy.derisk_engine import get_derisk_state
-                ds = get_derisk_state(db)
-                derisk_level = int(ds.get("level", 0))
-                derisk_label = ds.get("label", "Normal")
+                from models import DeRiskState
+                row = db.query(DeRiskState).order_by(DeRiskState.id.asc()).first()
+                if row is not None:
+                    derisk_level = int(row.level)
+                    derisk_label = {0: "Normal", 1: "Caution", 2: "Defensive", 3: "Flatten & Halt"}.get(derisk_level, "Normal")
             except Exception:
                 pass
 

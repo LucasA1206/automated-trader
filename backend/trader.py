@@ -7,6 +7,12 @@ import threading
 import logging
 from datetime import datetime, timezone
 from typing import Optional
+
+try:
+    asyncio.get_event_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+
 from ib_insync import IB, Stock, MarketOrder, LimitOrder, StopOrder, util
 
 logger = logging.getLogger(__name__)

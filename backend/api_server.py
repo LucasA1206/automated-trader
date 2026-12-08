@@ -473,215 +473,7 @@ def get_trades(
     }
 
 
-# ─── AI Picks ──────────────────────────────────────────────────────────────
-@app.get("/api/ai-picks", dependencies=[Depends(require_auth)])
-def get_ai_picks(db: Session = Depends(get_db)):
-    """
-    Returns AI stock picks grouped by scan date, most recent first (up to 30 days).
-    Each day entry contains the scan_date, total picks for that day, and the picks list.
-    """
-    from sqlalchemy import func
-
-    # Get up to 30 distinct scan dates, most recent first
-    scan_dates = (
-        db.query(AIPick.scan_date)
-        .distinct()
-        .order_by(AIPick.scan_date.desc())
-        .limit(30)
-        .all()
-    )
-
-    if not scan_dates:
-        return {"days": [], "total_days": 0}
-
-    days = []
-    for (scan_date,) in scan_dates:
-        picks = (
-            db.query(AIPick)
-            .filter(AIPick.scan_date == scan_date)
-            .order_by(AIPick.rank.asc())
-            .all()
-        )
-        days.append({
-            "scan_date": scan_date.isoformat() if scan_date else None,
-            "total": len(picks),
-            "picks": [
-                {
-                    "rank": p.rank,
-                    "ticker": p.ticker,
-                    "reason": p.reason,
-                    "confidence": p.confidence,
-                    "position_size_pct": p.position_size_pct,
-                    "created_at": p.created_at.isoformat() if p.created_at else None,
-                }
-                for p in picks
-            ],
-        })
-
-    return {"days": days, "total_days": len(days)}
-
-
-# ─── Strategy: Scan History ────────────────────────────────────────────────
-@app.get("/api/scan-history", dependencies=[Depends(require_auth)])
-def get_scan_history(limit: int = 10, db: Session = Depends(get_db)):
-    """
-    Returns the most recent daily scan results including regime, candidate counts,
-    and the action taken. Used by the frontend to display scan outcomes.
-    """
-    import json as _json
-    results = (
-        db.query(ScanResult)
-        .order_by(ScanResult.scan_date.desc())
-        .limit(limit)
-        .all()
-    )
-    return {
-        "scans": [
-            {
-                "scan_date": r.scan_date.isoformat() if r.scan_date else None,
-                "regime_status": r.regime_status,
-                "regime_details": r.regime_details,
-                "candidates_count": r.candidates_count,
-                "high_conviction_count": r.high_conviction_count,
-                "marginal_count": r.marginal_count,
-                "action_taken": r.action_taken,
-                "candidates": _json.loads(r.candidates_json) if r.candidates_json else [],
-                "created_at": r.created_at.isoformat() if r.created_at else None,
-            }
-            for r in results
-        ]
-    }
-
-
-# ─── AI Analysis (full per-day breakdown) ─────────────────────────────────
-@app.get("/api/ai-analysis", dependencies=[Depends(require_auth)])
-def get_ai_analysis(limit: int = 30, db: Session = Depends(get_db)):
-    """
-    Returns a per-day breakdown of ALL stocks the AI analyzed, including:
-    - Their technical/fundamental metrics (from scan_results.candidates_json)
-    - Whether the AI approved or denied them (proceed field)
-    - AI rationale (entry_notes, key_risk, final_decision)
-    - Confidence score from ai_picks for approved stocks
-    - Scan-level context (regime, action_taken, candidate counts)
-    """
-    import json as _json
-
-    # Fetch scan results (up to `limit` days)
-    results = (
-        db.query(ScanResult)
-        .order_by(ScanResult.scan_date.desc())
-        .limit(limit)
-        .all()
-    )
-
-    if not results:
-        return {"days": [], "total_days": 0}
-
-    # Build a lookup of approved picks keyed by (scan_date_str, ticker)
-    # to enrich approved candidates with the confidence stored in ai_picks
-    scan_date_strs = [r.scan_date.isoformat() for r in results if r.scan_date]
-    all_picks = (
-        db.query(AIPick)
-        .filter(AIPick.scan_date.in_([r.scan_date for r in results if r.scan_date]))
-        .all()
-    )
-    picks_by_key: dict = {}
-    for p in all_picks:
-        key = (p.scan_date.isoformat() if p.scan_date else None, p.ticker)
-        picks_by_key[key] = {
-            "confidence": p.confidence,
-            "position_size_pct": p.position_size_pct,
-            "rank": p.rank,
-        }
-
-    days = []
-    for r in results:
-        date_str = r.scan_date.isoformat() if r.scan_date else None
-        raw_candidates = _json.loads(r.candidates_json) if r.candidates_json else []
-
-        enriched = []
-        for c in raw_candidates:
-            ticker = c.get("ticker", "")
-            pick_info = picks_by_key.get((date_str, ticker), {})
-
-            # Determine approval from the verdict fields stored in the candidate
-            # (jobs.py merges scored + verdict dicts together in Step 6)
-            proceed = c.get("proceed")
-            final_decision = c.get("final_decision", "")
-
-            # If proceed is None, it means this candidate didn't make it to AI
-            # (only candidates in candidates_for_ai get verdict fields).
-            # Candidates stored in the "no_scoring_threshold" / "no_trade" paths
-            # won't have verdict fields at all.
-            if proceed is None and not final_decision:
-                ai_status = "not_sent_to_ai"
-            elif proceed:
-                ai_status = "approved"
-            else:
-                ai_status = "rejected"
-
-            enriched.append({
-                "ticker": ticker,
-                "ai_status": ai_status,
-                # Metrics
-                "composite_score": c.get("composite_score"),
-                "classification": c.get("classification"),
-                "price": c.get("price"),
-                "sector": c.get("sector"),
-                "market_cap": c.get("market_cap"),
-                "atr_pct": c.get("atr_pct"),
-                "rel_vol": c.get("rel_vol"),
-                "rs_63d": c.get("rs_63d"),
-                "rs_126d": c.get("rs_126d"),
-                "high_52w_pct": c.get("high_52w_pct"),
-                "short_interest_pct_float": c.get("short_interest_pct_float"),
-                "technical_indicators": c.get("technical_indicators", {}),
-                "component_scores": c.get("component_scores", {}),
-                "sub_scores": c.get("sub_scores", {}),
-                "data_gaps": c.get("data_gaps", []),
-                "penalties": c.get("penalties", {}),
-                # AI verdict fields
-                "proceed": proceed,
-                "conviction": c.get("conviction"),
-                "entry_notes": c.get("entry_notes", ""),
-                "key_risk": c.get("key_risk", ""),
-                "final_decision": final_decision,
-                "models_agree": c.get("models_agree"),
-                "gemini_raw": c.get("gemini_raw"),
-                "crosscheck_raw": c.get("crosscheck_raw"),
-                # From ai_picks table (approved stocks only)
-                "confidence": pick_info.get("confidence"),
-                "position_size_pct": pick_info.get("position_size_pct"),
-                "rank": pick_info.get("rank"),
-            })
-
-        # Sort: approved first (by rank), then rejected, then not_sent
-        def sort_key(c):
-            order = {"approved": 0, "rejected": 1, "not_sent_to_ai": 2}
-            return (order.get(c["ai_status"], 3), -(c.get("composite_score") or 0))
-        enriched.sort(key=sort_key)
-
-        approved_count = sum(1 for c in enriched if c["ai_status"] == "approved")
-        rejected_count = sum(1 for c in enriched if c["ai_status"] == "rejected")
-        not_sent_count = sum(1 for c in enriched if c["ai_status"] == "not_sent_to_ai")
-
-        days.append({
-            "scan_date": date_str,
-            "regime_status": r.regime_status,
-            "regime_details": r.regime_details,
-            "action_taken": r.action_taken,
-            "candidates_count": r.candidates_count,
-            "high_conviction_count": r.high_conviction_count,
-            "marginal_count": r.marginal_count,
-            "approved_count": approved_count,
-            "rejected_count": rejected_count,
-            "not_sent_count": not_sent_count,
-            "candidates": enriched,
-            "created_at": r.created_at.isoformat() if r.created_at else None,
-        })
-
-    return {"days": days, "total_days": len(days)}
-
+# (Legacy /api/ai-picks, /api/scan-history, /api/ai-analysis removed in V2 rebuild)
 
 # ─── System Logs ───────────────────────────────────────────────────────────
 @app.get("/api/logs", dependencies=[Depends(require_auth)])
@@ -719,20 +511,16 @@ def get_logs(
 # ─── Settings ──────────────────────────────────────────────────────────────
 @app.get("/api/settings", dependencies=[Depends(require_auth)])
 def get_settings(db: Session = Depends(get_db)):
-    """Returns all user-configurable settings."""
-    from strategy.rebalance_engine import get_active_strategy_name
+    """Returns all operational settings."""
+    from strategy.executor import DEFAULT_STRATEGY_NAME
     settings = {s.key: s.value for s in db.query(Setting).all()}
     settings["account_type"] = _normalize_account_type(settings.get("account_type"))
     settings["paper_strategy"] = _normalize_paper_strategy(settings.get("paper_strategy"), settings.get("account_type"))
-    settings["active_strategy"] = get_active_strategy_name(db)
-    if "rebalance_auto_execute" not in settings:
-        settings["rebalance_auto_execute"] = "true"
+    settings["active_strategy"] = settings.get("active_strategy") or DEFAULT_STRATEGY_NAME
     if "live_trading_enabled" not in settings:
         settings["live_trading_enabled"] = "false"
-    if "daily_budget_pct" not in settings:
-        settings["daily_budget_pct"] = "100"
-    if "max_positions" not in settings:
-        settings["max_positions"] = "8"
+    if "trading_mode" not in settings:
+        settings["trading_mode"] = "paper"
     return settings
 
 
@@ -754,14 +542,12 @@ def update_settings(body: SettingsBulkUpdate, db: Session = Depends(get_db)):
     if "paper_strategy" in updates and updates["paper_strategy"] not in ("cash", "margin"):
         raise HTTPException(status_code=400, detail="paper_strategy must be 'cash' or 'margin'")
     if "active_strategy" in updates:
-        from strategy.rebalance_engine import ALLOWED_STRATEGIES, normalize_strategy_name
-        raw_strat = str(updates["active_strategy"]).strip()
-        if raw_strat not in ALLOWED_STRATEGIES and raw_strat != "S1":
+        from strategy.executor import DEFAULT_STRATEGY_NAME
+        if str(updates["active_strategy"]).strip() != DEFAULT_STRATEGY_NAME:
             raise HTTPException(
                 status_code=400,
-                detail=f"active_strategy must be one of {sorted(ALLOWED_STRATEGIES)}",
+                detail=f"active_strategy must be '{DEFAULT_STRATEGY_NAME}'",
             )
-        updates["active_strategy"] = normalize_strategy_name(raw_strat)
 
     for key, value in updates.items():
         set_setting(db, key, str(value))
@@ -797,92 +583,41 @@ def update_settings(body: SettingsBulkUpdate, db: Session = Depends(get_db)):
     return {"status": "updated", "settings": updates}
 
 
-# ─── Manual Triggers ───────────────────────────────────────────────────────
-@app.post("/api/sell-all", dependencies=[Depends(require_admin)])
-def trigger_sell(background_tasks: BackgroundTasks):
-    """Manually trigger the exit monitor immediately (checks all exit conditions)."""
-    from jobs import job_exit_monitor
-    background_tasks.add_task(job_exit_monitor)
-    return {"status": "triggered", "message": "Exit monitor job started in background"}
+# ─── Kill Switch (Flatten & Halt) ─────────────────────────────────────────
+class KillSwitchRequest(BaseModel):
+    reason: str = "Manual emergency kill switch"
 
 
-
-@app.post("/api/sell-all-ibkr", dependencies=[Depends(require_admin)])
-def sell_all_ibkr(db: Session = Depends(get_db)):
-    """
-    Immediately sells ALL open positions in the IBKR account (synchronous).
-    P&L calculation correctly includes realised_partial_pnl for sold_half trades.
-    """
-    from services.broker_actions import liquidate_all_positions
+@app.post("/api/kill-switch", dependencies=[Depends(require_admin)])
+def activate_kill_switch(body: KillSwitchRequest = KillSwitchRequest(), db: Session = Depends(get_db)):
+    """Immediately cancel all open orders, liquidate all broker positions, and halt the bot."""
+    from strategy.promotion_gate import trigger_kill_switch
     trading_mode = get_setting(db, "trading_mode", "paper")
+    client = IBKRClient(trading_mode=trading_mode)
+    connected = client.connect(retries=2, delay=2)
     try:
-        return liquidate_all_positions(db, trading_mode)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"sell-all-ibkr error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        return trigger_kill_switch(db, client if connected else None, actor="admin", reason=body.reason)
+    finally:
+        if connected:
+            client.disconnect()
 
 
-class SellStockRequest(BaseModel):
-    ticker: str
-
-
-@app.post("/api/sell-stock", dependencies=[Depends(require_admin)])
-def sell_single_stock(body: SellStockRequest, db: Session = Depends(get_db)):
-    """
-    Sells all shares of a single stock position.
-
-    - If the market is currently open: executes immediately (synchronous).
-    - If the market is closed: queues a deferred sell that will fire at NYSE open
-      (09:30 ET next weekday). Returns immediately with deferred=true.
-    """
-    from jobs import is_market_open, job_deferred_sell_single
-
-    ticker = body.ticker.upper().strip()
-    if not ticker:
-        raise HTTPException(status_code=400, detail="Ticker is required")
-
-    trading_mode = get_setting(db, "trading_mode", "paper")
-
-    if not is_market_open():
-        # Defer the sell until market opens
-        import threading
-        t = threading.Thread(
-            target=job_deferred_sell_single,
-            args=(ticker, trading_mode),
-            daemon=True,
-            name=f"deferred-sell-{ticker}",
-        )
-        t.start()
-
-        db.add(SystemLog(
-            timestamp=datetime.now(timezone.utc),
-            level="INFO",
-            category="sell",
-            message=f"📋 Manual sell for {ticker} queued — will execute at market open.",
-        ))
-        db.commit()
-
-        return {
-            "status": "deferred",
-            "ticker": ticker,
-            "deferred": True,
-            "message": (
-                f"Market is closed. Sell order for {ticker} has been queued and "
-                f"will execute automatically when NYSE opens (09:30 ET next weekday)."
-            ),
-        }
-
-    # Market is open — sell immediately
-    from services.broker_actions import liquidate_single_position
-    try:
-        return liquidate_single_position(db, ticker, trading_mode)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"sell-stock error ({ticker}): {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+@app.post("/api/kill-switch/reset", dependencies=[Depends(require_admin)])
+def reset_kill_switch(db: Session = Depends(get_db)):
+    """Re-enable automated trading after operator review of a kill switch or reconciliation halt."""
+    from strategy.executor import KILL_SWITCH_KEY
+    from strategy.reconciliation import RECON_HALT_KEY
+    set_setting(db, KILL_SWITCH_KEY, "false")
+    set_setting(db, RECON_HALT_KEY, "false")
+    set_setting(db, "trader_enabled", "true")
+    db.add(SystemLog(
+        timestamp=datetime.now(timezone.utc),
+        level="WARNING",
+        category="risk",
+        message="Kill switch and reconciliation halt cleared by admin; automated trading re-enabled.",
+    ))
+    db.commit()
+    return {"status": "ok", "trader_enabled": True, "kill_switch_halted": False}
 
 
 # ─── P&L History ───────────────────────────────────────────────────────────
@@ -1222,157 +957,70 @@ def trigger_weekly_report(db: Session = Depends(get_db)):
     return {"status": "ok", "report": report}
 
 
-# ─── Strategy & Rebalance Endpoints (Phase 4) ────────────────────────────
-
-class ActiveStrategyUpdate(BaseModel):
-    active_strategy: str
-
-
+# ─── Read-Only Strategy Monitoring & Paper Test Rebalance (V2) ───────────
 @app.get("/api/strategy/status", dependencies=[Depends(require_auth)])
 def get_strategy_status(db: Session = Depends(get_db)):
-    """Return active strategy, allowed strategies, paper-only status, AUD rate, and proposals."""
-    from strategy.rebalance_engine import (
-        ALLOWED_STRATEGIES,
-        RebalanceEngine,
-        get_active_strategy_name,
+    """Read-only monitoring snapshot: tier, domain, sleeves, breaker, rebalance log, promotion gate."""
+    import json as _json
+    from strategy import universe_map as um
+    from strategy.executor import (
+        BREAKER_STATE_KEY,
+        DEFAULT_STRATEGY_NAME,
+        DOMAIN_SETTING_KEY,
+        KILL_SWITCH_KEY,
+        REBALANCE_LOG_KEY,
     )
-    active = get_active_strategy_name(db)
-    engine = RebalanceEngine()
-    proposals = engine.list_proposals(db)
+    from strategy.promotion_gate import PROMOTION_RECORD_KEY, evaluate_promotion_gate
+    from strategy.reconciliation import RECON_HALT_KEY, RECON_LAST_KEY
+    from strategy.tiers import select_tier
+
+    def _j(key, default):
+        raw = get_setting(db, key, None)
+        if not raw:
+            return default
+        try:
+            return _json.loads(raw)
+        except Exception:
+            return default
+
     trading_mode = get_setting(db, "trading_mode", "paper")
-    live_trading_enabled = get_setting(db, "live_trading_enabled", "false").lower() == "true"
-    rebalance_auto_execute = get_setting(db, "rebalance_auto_execute", "true").lower() == "true"
+    rebalance_log = _j(REBALANCE_LOG_KEY, [])
+    latest_run = rebalance_log[-1] if rebalance_log else None
+    last_nlv = float(latest_run["nlv_usd"]) if latest_run and latest_run.get("nlv_usd") else 5000.0
+    plan = select_tier(last_nlv)
     rate_info = get_fx_rate()
+    promo_eval = evaluate_promotion_gate(db).to_dict()
+
     return {
-        "active_strategy": active,
-        "allowed_strategies": sorted(ALLOWED_STRATEGIES),
-        "paper_only": False,
+        "active_strategy": DEFAULT_STRATEGY_NAME,
         "trading_mode": trading_mode,
-        "live_trading_enabled": live_trading_enabled,
-        "rebalance_auto_execute": rebalance_auto_execute,
+        "live_trading_enabled": get_setting(db, "live_trading_enabled", "false").lower() == "true",
+        "trader_enabled": get_setting(db, "trader_enabled", "true").lower() == "true",
+        "kill_switch_halted": get_setting(db, KILL_SWITCH_KEY, "false").lower() == "true",
+        "reconciliation_halted": get_setting(db, RECON_HALT_KEY, "false").lower() == "true",
+        "reconciliation_last": _j(RECON_LAST_KEY, None),
+        "tier": plan.tier,
+        "sleeve_targets": {"A_growth": plan.sleeve_a, "B_defensive": plan.sleeve_b, "C_premium": plan.sleeve_c_enabled, "D_trend": plan.sleeve_d_enabled},
+        "universe_domain": get_setting(db, DOMAIN_SETTING_KEY, um.US),
+        "breaker": _j(BREAKER_STATE_KEY, {"level": 0, "hard_peak": 0.0, "rebased_peak": 0.0, "days_at_level": 0, "events": []}),
+        "promotion_gate": promo_eval,
+        "promotion_record": _j(PROMOTION_RECORD_KEY, None),
+        "rebalance_log": list(reversed(rebalance_log[-25:])),
+        "latest_weights": latest_run.get("target_weights", {}) if latest_run else {},
         "account_currency": "USD",
         "display_currency": "AUD",
         "usd_aud_rate": rate_info.get("rate"),
-        "proposals": proposals,
-        "latest_proposal": proposals[0] if proposals else None,
     }
 
 
-@app.post("/api/strategy/active", dependencies=[Depends(require_admin)])
-def set_active_strategy(body: ActiveStrategyUpdate, db: Session = Depends(get_db)):
-    """Set the active strategy ('none' or 'S1_sma8m_vol6_inverse_vol_core6')."""
-    from strategy.rebalance_engine import ALLOWED_STRATEGIES, normalize_strategy_name
-
-    raw = body.active_strategy.strip()
-    norm = normalize_strategy_name(raw)
-    if raw not in ALLOWED_STRATEGIES and raw != "S1":
-        raise HTTPException(
-            status_code=400,
-            detail=f"active_strategy must be one of {sorted(ALLOWED_STRATEGIES)}",
-        )
-    set_setting(db, "active_strategy", norm)
-    db.add(SystemLog(
-        timestamp=datetime.now(timezone.utc),
-        level="INFO",
-        category="strategy",
-        message=f"Active strategy updated to: {norm}",
-    ))
-    db.commit()
-    return {"status": "ok", "active_strategy": norm}
-
-
-@app.post("/api/strategy/rebalance/preview", dependencies=[Depends(require_admin)])
-def preview_rebalance(db: Session = Depends(get_db)):
-    """Generate a pending_approval rebalance proposal without placing any orders."""
-    from strategy.rebalance_engine import (
-        RebalanceEngine,
-        build_live_data_view,
-        get_active_strategy_name,
-        record_rebalance_to_ai_analysis,
-        required_symbols_for_strategy,
-    )
-    from strategy.strategy_base import PortfolioState
-
-    active = get_active_strategy_name(db)
-    engine = RebalanceEngine()
-    today = datetime.now(timezone.utc).date()
-
-    if active == "none":
-        empty_state = PortfolioState(as_of=today, cash=0.0, equity=0.0)
-        proposal = engine.generate_proposal("none", build_live_data_view([], as_of=today)[0], empty_state, as_of=today)
-        return {"status": "ok", "proposal": proposal}
-
-    # Fetch account equity/cash & open positions from IBKR (mode-verified) or DB fallback
-    trading_mode = get_setting(db, "trading_mode", "paper")
-    cash = 5400.0
-    equity = 5400.0
-    positions: dict[str, int] = {}
-    client = IBKRClient(trading_mode=trading_mode)
-    if client.connect(retries=1, delay=2):
-        try:
-            acct = client.get_account_summary() or {}
-            cash = float(acct.get("TotalCashValue") or cash)
-            equity = float(acct.get("NetLiquidation") or equity)
-            for pos in (client.get_positions() or []):
-                sym = pos.get("ticker")
-                sh = int(pos.get("shares") or 0)
-                if sym and sh > 0:
-                    positions[sym] = sh
-        finally:
-            client.disconnect()
-    else:
-        open_trades = db.query(Trade).filter(Trade.status.in_(["open", "sold_half"])).all()
-        for t in open_trades:
-            positions[t.ticker] = positions.get(t.ticker, 0) + int(t.shares or 0)
-
-    state = PortfolioState(as_of=today, cash=cash, equity=equity, positions=positions)
-    data_view, _ = build_live_data_view(required_symbols_for_strategy(active), as_of=today)
-    proposal = engine.generate_proposal(active, data_view, state, as_of=today)
-    engine.save_proposal(db, proposal)
-    record_rebalance_to_ai_analysis(db, proposal, data_view, state)
-    return {"status": "ok", "proposal": proposal}
-
-
-@app.post("/api/strategy/rebalance/{proposal_id}/approve", dependencies=[Depends(require_admin)])
-def approve_rebalance(proposal_id: str, db: Session = Depends(get_db)):
-    """Approve and execute a pending rebalance proposal on the active paper or live account."""
-    from strategy.rebalance_engine import RebalanceEngine
-
-    trading_mode = get_setting(db, "trading_mode", "paper")
-    if trading_mode == "live" and get_setting(db, "live_trading_enabled", "false").lower() != "true":
-        raise HTTPException(
-            status_code=403,
-            detail="Live trading master switch (live_trading_enabled) is OFF. Enable it in Settings first.",
-        )
-
-    engine = RebalanceEngine()
-    client = IBKRClient(trading_mode=trading_mode)
-    if not client.connect(retries=1, delay=2):
-        raise HTTPException(
-            status_code=503,
-            detail=f"IBKR {trading_mode} gateway unavailable or failed account/port verification",
-        )
-    try:
-        result = engine.execute_proposal(db, proposal_id, client)
-        return {"status": "ok", "proposal": result}
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except RuntimeError as exc:
-        raise HTTPException(status_code=403, detail=str(exc))
-    finally:
-        client.disconnect()
-
-
-@app.post("/api/strategy/rebalance/{proposal_id}/reject", dependencies=[Depends(require_admin)])
-def reject_rebalance(proposal_id: str, db: Session = Depends(get_db)):
-    """Reject a pending rebalance proposal."""
-    from strategy.rebalance_engine import RebalanceEngine
-
-    engine = RebalanceEngine()
-    proposal = engine.reject_proposal(db, proposal_id)
-    if not proposal:
-        raise HTTPException(status_code=404, detail=f"Proposal {proposal_id} not found")
-    return {"status": "ok", "proposal": proposal}
+@app.post("/api/strategy/rebalance/force-test", dependencies=[Depends(require_admin)])
+def force_paper_test_rebalance(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
+    """Paper-mode-only forced test rebalance so the bot completes >=2 paper rebalances."""
+    if get_setting(db, "trading_mode", "paper") != "paper":
+        raise HTTPException(status_code=403, detail="Forced test rebalance is only permitted in paper mode.")
+    from jobs import job_market_open_execution
+    background_tasks.add_task(job_market_open_execution, True)
+    return {"status": "triggered", "message": "Forced paper test rebalance queued."}
 
 
 # ─── Entrypoint ───────────────────────────────────────────────────────────
