@@ -123,34 +123,20 @@ export default function PortfolioTab({
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [timeframe, setTimeframe] = useState<'1W' | '1M' | '3M' | '1Y' | 'All time'>('All time');
 
-  // Manage modal states
-  const [managedPosition, setManagedPosition] = useState<Position | null>(null);
-  const [actionInProgress, setActionInProgress] = useState(false);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
-
-  // Strategy & Rebalance states (Phase 4)
+  // Read-only systematic monitoring state (V2)
   const [strategyStatus, setStrategyStatus] = useState<{
     active_strategy: string;
-    allowed_strategies: string[];
-    paper_only: boolean;
-    latest_proposal?: {
-      proposal_id: string;
-      as_of: string;
-      strategy_name: string;
-      status: string;
-      estimated_commission_usd: number;
-      notes?: string;
-      target_weights?: Record<string, number>;
-      orders: Array<{
-        ticker: string;
-        action: string;
-        shares: number;
-        est_price: number;
-        est_notional: number;
-        est_commission: number;
-        reason?: string;
-      }>;
-    } | null;
+    trading_mode: string;
+    trader_enabled: boolean;
+    kill_switch_halted: boolean;
+    reconciliation_halted: boolean;
+    tier: number;
+    universe_domain: string;
+    sleeve_targets: { A_growth: number; B_defensive: number; C_premium: boolean; D_trend: boolean };
+    breaker: { level: number; hard_peak: number; rebased_peak: number; days_at_level: number; events: Array<Record<string, unknown>> };
+    promotion_gate: { passed: boolean; checks: Array<{ name: string; passed: boolean; detail: string }>; blockers: string[] };
+    rebalance_log: Array<{ as_of: string; executed_at: string; tier: number; domain: string; nlv_usd: number; breaker_level: number; orders: Array<Record<string, unknown>>; stops_placed: number }>;
+    latest_weights: Record<string, number>;
   } | null>(null);
   const [rebalanceBusy, setRebalanceBusy] = useState(false);
   const [rebalanceMsg, setRebalanceMsg] = useState<string | null>(null);
@@ -224,94 +210,53 @@ export default function PortfolioTab({
     };
   }, [fetchPortfolio, fetchPnlHistory, fetchFxRate, fetchStrategyStatus]);
 
-  const handleSetActiveStrategy = async (nextStrategy: string) => {
+  const handleKillSwitch = async () => {
+    if (!window.confirm('KILL SWITCH: Cancel all open orders, flatten all positions, and halt automated trading?')) return;
     setRebalanceBusy(true);
     setRebalanceMsg(null);
     try {
-      const res = await authFetch('/api/strategy/active', {
+      const res = await authFetch('/api/kill-switch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ active_strategy: nextStrategy }),
+        body: JSON.stringify({ reason: 'Dashboard kill switch triggered' }),
       });
-      if (res.ok) {
-        setRebalanceMsg(`Active strategy set to ${nextStrategy}`);
-        await fetchStrategyStatus();
-      } else {
-        const err = await res.json();
-        setRebalanceMsg(`Failed: ${err.detail || 'Error updating strategy'}`);
-      }
+      const json = await res.json();
+      setRebalanceMsg(res.ok ? `Kill switch activated: ${json.cancelled_orders ?? 0} orders cancelled, bot halted.` : `Kill switch error: ${json.detail || 'failed'}`);
+      await fetchStrategyStatus();
+      await fetchPortfolio();
     } catch {
-      setRebalanceMsg('Network error updating strategy');
+      setRebalanceMsg('Network error triggering kill switch');
     } finally {
       setRebalanceBusy(false);
     }
   };
 
-  const handlePreviewRebalance = async () => {
+  const handleResetKillSwitch = async () => {
     setRebalanceBusy(true);
     setRebalanceMsg(null);
     try {
-      const res = await authFetch('/api/strategy/rebalance/preview', { method: 'POST' });
-      const json = await res.json();
-      if (res.ok) {
-        setRebalanceMsg(json.proposal?.notes || 'Preview generated.');
-        await fetchStrategyStatus();
-      } else {
-        setRebalanceMsg(`Preview failed: ${json.detail || 'Unknown error'}`);
-      }
+      const res = await authFetch('/api/kill-switch/reset', { method: 'POST' });
+      setRebalanceMsg(res.ok ? 'Halt cleared — automated trading re-enabled.' : 'Failed to clear halt');
+      await fetchStrategyStatus();
     } catch {
-      setRebalanceMsg('Network error generating preview');
+      setRebalanceMsg('Network error clearing halt');
     } finally {
       setRebalanceBusy(false);
     }
   };
 
-  const handleProposalAction = async (proposalId: string, action: 'approve' | 'reject') => {
+  const handleForcePaperTestRebalance = async () => {
     setRebalanceBusy(true);
     setRebalanceMsg(null);
     try {
-      const res = await authFetch(`/api/strategy/rebalance/${proposalId}/${action}`, { method: 'POST' });
+      const res = await authFetch('/api/strategy/rebalance/force-test', { method: 'POST' });
       const json = await res.json();
-      if (res.ok) {
-        setRebalanceMsg(`Proposal ${action}d (${json.proposal?.status || 'done'}).`);
-        await fetchStrategyStatus();
-        await fetchPortfolio();
-      } else {
-        setRebalanceMsg(`${action} failed: ${json.detail || 'Error'}`);
-      }
+      setRebalanceMsg(res.ok ? json.message || 'Forced paper test rebalance queued.' : `Failed: ${json.detail || 'error'}`);
+      await fetchStrategyStatus();
     } catch {
-      setRebalanceMsg(`Network error during ${action}`);
+      setRebalanceMsg('Network error queuing test rebalance');
     } finally {
       setRebalanceBusy(false);
-    }
-  };
-
-  // Execute sell via manage modal
-  const handleExecuteSell = async (ticker: string) => {
-    setActionInProgress(true);
-    setActionMessage(null);
-    try {
-      const res = await authFetch('/api/sell-stock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticker }),
-      });
-      const json = await res.json();
-      if (json.status === 'ok' || json.deferred) {
-        setActionMessage(`Order placed: ${json.message || `Sold ${ticker}`}`);
-        setTimeout(() => {
-          setManagedPosition(null);
-          setActionMessage(null);
-          fetchPortfolio();
-          fetchPnlHistory();
-        }, 1800);
-      } else {
-        setActionMessage(`Failed: ${json.detail || json.result?.error || 'Execution error'}`);
-      }
-    } catch (err) {
-      setActionMessage(`Error: ${err instanceof Error ? err.message : 'Network error'}`);
-    } finally {
-      setActionInProgress(false);
     }
   };
 
@@ -584,109 +529,105 @@ export default function PortfolioTab({
         </div>
       </div>
 
-      {/* ── Strategy & Rebalance Gate (Phase 4) ─────────────────── */}
+      {/* ── Automated Systematic Trader Monitor (Read-Only + Kill Switch) ── */}
       <div className="theme-card" style={{ marginBottom: 24 }}>
         <div className="table-header-flex" style={{ marginBottom: 12 }}>
           <div>
             <h3 className="table-title-bold">
-              Strategy &amp; Monthly Rebalance ({tradingMode.toUpperCase()})
+              Systematic Engine · {strategyStatus?.active_strategy ?? 'T1_growth_defensive_v2'} ({tradingMode.toUpperCase()})
             </h3>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
-              Trades execute in USD · AUD shown for local display · Manual approval required before any order
+              Fully automated · Tier {strategyStatus?.tier ?? 1} · Universe: {strategyStatus?.universe_domain ?? 'US'} · Breaker: L{strategyStatus?.breaker?.level ?? 0}
+              {strategyStatus?.reconciliation_halted ? ' · RECONCILIATION HALTED' : ''}
+              {strategyStatus?.kill_switch_halted ? ' · KILL SWITCH HALTED' : ''}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            <select
-              value={strategyStatus?.active_strategy ?? 'none'}
-              onChange={(e) => handleSetActiveStrategy(e.target.value)}
-              disabled={rebalanceBusy}
-              style={{
-                padding: '6px 10px',
-                borderRadius: 8,
-                background: 'var(--bg-secondary)',
-                color: 'var(--text-primary)',
-                border: '1px solid var(--border-color)',
-                fontSize: 13,
-              }}
-            >
-              {(strategyStatus?.allowed_strategies ?? ['none', 'S1_sma8m_vol6_inverse_vol_core6']).map((s) => (
-                <option key={s} value={s}>{s}</option>
-              ))}
-            </select>
-            <button
-              onClick={handlePreviewRebalance}
-              disabled={rebalanceBusy}
-              className="btn-primary"
-              style={{ padding: '6px 14px', fontSize: 13 }}
-            >
-              {rebalanceBusy ? 'Working…' : 'Preview Rebalance'}
-            </button>
+            {tradingMode === 'paper' && (
+              <button
+                onClick={handleForcePaperTestRebalance}
+                disabled={rebalanceBusy}
+                className="btn-secondary"
+                style={{ padding: '6px 12px', fontSize: 12 }}
+              >
+                Force Paper Test Rebalance
+              </button>
+            )}
+            {(strategyStatus?.kill_switch_halted || strategyStatus?.reconciliation_halted) ? (
+              <button
+                onClick={handleResetKillSwitch}
+                disabled={rebalanceBusy}
+                className="btn-primary"
+                style={{ padding: '6px 14px', fontSize: 12 }}
+              >
+                Clear Halt &amp; Resume
+              </button>
+            ) : (
+              <button
+                onClick={handleKillSwitch}
+                disabled={rebalanceBusy}
+                style={{
+                  padding: '6px 14px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  borderRadius: 8,
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: '#dc2626',
+                  color: '#ffffff',
+                }}
+              >
+                Kill Switch (Flatten &amp; Halt)
+              </button>
+            )}
           </div>
         </div>
 
         {rebalanceMsg && (
-          <div style={{ fontSize: 13, color: '#34d399', marginBottom: 10 }}>
-            {rebalanceMsg}
+          <div style={{ fontSize: 13, color: '#34d399', marginBottom: 10 }}>{rebalanceMsg}</div>
+        )}
+
+        {/* Sleeve targets & latest weights */}
+        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12, marginBottom: 12, paddingTop: 8, borderTop: '1px solid var(--border-color)' }}>
+          <span><strong>Sleeve A (Growth):</strong> {Math.round((strategyStatus?.sleeve_targets?.A_growth ?? 0.75) * 100)}%</span>
+          <span><strong>Sleeve B (Defensive):</strong> {Math.round((strategyStatus?.sleeve_targets?.B_defensive ?? 0.25) * 100)}%</span>
+          <span><strong>Latest Weights:</strong>{' '}
+            {strategyStatus?.latest_weights && Object.keys(strategyStatus.latest_weights).length > 0
+              ? Object.entries(strategyStatus.latest_weights).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(' · ')
+              : 'Pending first rebalance'}
+          </span>
+        </div>
+
+        {/* Paper-to-Live Promotion Gate Checklist */}
+        {strategyStatus?.promotion_gate && (
+          <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: 10, marginBottom: 10 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
+              Paper-to-Live Promotion Gate: {strategyStatus.promotion_gate.passed ? 'READY' : `BLOCKED (${strategyStatus.promotion_gate.blockers.length} remaining)`}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 6, fontSize: 12 }}>
+              {strategyStatus.promotion_gate.checks.map((c) => (
+                <div key={c.name} style={{ padding: '6px 8px', borderRadius: 6, background: 'var(--bg-secondary)' }}>
+                  <span style={{ color: c.passed ? '#10b981' : '#f59e0b', fontWeight: 700, marginRight: 6 }}>
+                    {c.passed ? 'PASS' : 'WAIT'}
+                  </span>
+                  <span>{c.name.replace(/_/g, ' ')}</span>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>{c.detail}</div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
-        {strategyStatus?.latest_proposal && (
-          <div style={{ fontSize: 13, borderTop: '1px solid var(--border-color)', paddingTop: 12 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-              <span>
-                Proposal <code>{strategyStatus.latest_proposal.proposal_id}</code> · Status:{' '}
-                <strong>{strategyStatus.latest_proposal.status}</strong> · Est. Comm:{' '}
-                ${strategyStatus.latest_proposal.estimated_commission_usd.toFixed(2)} USD
-              </span>
-              {strategyStatus.latest_proposal.status === 'pending_approval' && (
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    onClick={() => handleProposalAction(strategyStatus.latest_proposal!.proposal_id, 'approve')}
-                    disabled={rebalanceBusy}
-                    className="btn-primary"
-                    style={{ padding: '5px 12px', fontSize: 12, background: '#10b981' }}
-                  >
-                    Approve &amp; Execute (Paper)
-                  </button>
-                  <button
-                    onClick={() => handleProposalAction(strategyStatus.latest_proposal!.proposal_id, 'reject')}
-                    disabled={rebalanceBusy}
-                    className="btn-secondary"
-                    style={{ padding: '5px 12px', fontSize: 12 }}
-                  >
-                    Reject
-                  </button>
-                </div>
-              )}
-            </div>
-            {strategyStatus.latest_proposal.orders.length > 0 && (
-              <div style={{ overflowX: 'auto' }}>
-                <table className="data-table" style={{ width: '100%', fontSize: 12 }}>
-                  <thead>
-                    <tr>
-                      <th>Ticker</th>
-                      <th>Action</th>
-                      <th>Shares</th>
-                      <th>Est. Price (USD)</th>
-                      <th>Notional (USD)</th>
-                      <th>Est. Comm</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {strategyStatus.latest_proposal.orders.map((o) => (
-                      <tr key={`${o.ticker}-${o.action}`}>
-                        <td><strong>{o.ticker}</strong></td>
-                        <td style={{ color: o.action === 'BUY' ? '#34d399' : '#f87171' }}>{o.action}</td>
-                        <td>{o.shares}</td>
-                        <td>${o.est_price.toFixed(2)}</td>
-                        <td>${o.est_notional.toFixed(2)}</td>
-                        <td>${o.est_commission.toFixed(2)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+        {/* Recent Automated Rebalance Log */}
+        {strategyStatus?.rebalance_log && strategyStatus.rebalance_log.length > 0 && (
+          <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: 10, fontSize: 12 }}>
+            <div style={{ fontWeight: 700, marginBottom: 6 }}>Recent Automated Rebalances</div>
+            {strategyStatus.rebalance_log.slice(0, 5).map((r) => (
+              <div key={r.executed_at} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid var(--border-color)' }}>
+                <span>{r.as_of} · T{r.tier} ({r.domain}) · Breaker L{r.breaker_level}</span>
+                <span>NLV ${r.nlv_usd.toFixed(0)} · {r.orders.length} orders · {r.stops_placed} stops</span>
               </div>
-            )}
+            ))}
           </div>
         )}
       </div>
@@ -1022,18 +963,8 @@ export default function PortfolioTab({
                           <span style={{ color: '#94a3b8' }}>—</span>
                         )}
                       </td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button
-                          className="btn-manage-link"
-                          onClick={() => setManagedPosition(pos)}
-                          id={`btn-manage-${pos.ticker}`}
-                        >
-                          Manage
-                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                            <line x1="7" y1="17" x2="17" y2="7" />
-                            <polyline points="7 7 17 7 17 17" />
-                          </svg>
-                        </button>
+                      <td style={{ textAlign: 'right', color: '#94a3b8', fontSize: 12 }}>
+                        Auto-managed
                       </td>
                     </tr>
                   );
@@ -1063,95 +994,6 @@ export default function PortfolioTab({
       <div style={{ textAlign: 'center', fontSize: 12, color: '#94a3b8', marginTop: 24 }}>
         {tradingMode === 'live' ? 'Live trading mode · Real orders are active.' : 'Paper trading · Simulated funds. No real orders are placed.'}
       </div>
-
-      {/* ── Manage Position Modal ───────────────────────────────── */}
-      {managedPosition && (
-        <div className="modal-backdrop-blur" onClick={() => setManagedPosition(null)}>
-          <div className="modal-content-white" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-              <div>
-                <h3 style={{ fontSize: 18, fontWeight: 700, color: '#0f172a' }}>
-                  Manage {managedPosition.ticker}
-                </h3>
-                <p style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-                  {managedPosition.shares} shares @ avg {fmt(managedPosition.avg_cost)}
-                </p>
-              </div>
-              <button
-                onClick={() => setManagedPosition(null)}
-                style={{ background: 'none', border: 'none', fontSize: 18, cursor: 'pointer', color: '#94a3b8' }}
-              >
-                ✕
-              </button>
-            </div>
-
-            {actionMessage && (
-              <div style={{
-                padding: '10px 14px',
-                borderRadius: 8,
-                background: '#ecfdf5',
-                color: '#047857',
-                fontSize: 12,
-                fontWeight: 600,
-                marginBottom: 16,
-              }}>
-                {actionMessage}
-              </div>
-            )}
-
-            <div style={{
-              background: '#f8faf9',
-              borderRadius: 10,
-              padding: 16,
-              display: 'grid',
-              gridTemplateColumns: 'repeat(2, 1fr)',
-              gap: 12,
-              marginBottom: 20,
-              fontSize: 13,
-            }}>
-              <div>
-                <span style={{ color: '#64748b' }}>Current Price:</span>
-                <div style={{ fontWeight: 600, color: '#0f172a' }}>{fmt(managedPosition.current_price)}</div>
-              </div>
-              <div>
-                <span style={{ color: '#64748b' }}>Market Value (AUD):</span>
-                <div style={{ fontWeight: 600, color: '#0f172a' }}>
-                  {fmt(managedPosition.market_value * usdToAud, 'A$')}
-                </div>
-              </div>
-              <div>
-                <span style={{ color: '#64748b' }}>Unrealised P&amp;L:</span>
-                <div style={{ fontWeight: 600, color: managedPosition.pnl >= 0 ? '#059669' : '#dc2626' }}>
-                  {fmtSigned(managedPosition.pnl * usdToAud, 'A$')}
-                </div>
-              </div>
-              <div>
-                <span style={{ color: '#64748b' }}>Status:</span>
-                <div style={{ fontWeight: 600, color: '#0f172a' }}>
-                  {managedPosition.trade_status === 'sold_half' ? '½ Sold' : 'Open'}
-                </div>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-              <button
-                className="btn-outline-subtle"
-                onClick={() => setManagedPosition(null)}
-              >
-                Cancel
-              </button>
-              <button
-                className="btn-primary-dark"
-                style={{ background: '#dc2626' }}
-                disabled={actionInProgress}
-                onClick={() => handleExecuteSell(managedPosition.ticker)}
-              >
-                {actionInProgress ? 'Executing…' : 'Sell / Close Position'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

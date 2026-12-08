@@ -1,7 +1,6 @@
 export type Tab =
   | 'portfolio'
   | 'trades'
-  | 'ai-analysis'
   | 'reports'
   | 'logs'
   | 'settings';

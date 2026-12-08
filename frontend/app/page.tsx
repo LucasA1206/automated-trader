@@ -8,7 +8,6 @@ import PortfolioTab from '@/components/PortfolioTab';
 import TradeHistoryTab from '@/components/TradeHistoryTab';
 import SystemLogsTab from '@/components/SystemLogsTab';
 import SettingsTab from '@/components/SettingsTab';
-import AIAnalysisTab from '@/components/AIAnalysisTab';
 import WeeklyReportsTab from '@/components/WeeklyReportsTab';
 
 import { Tab, TradingMode } from '@/lib/types';
@@ -18,7 +17,6 @@ export type { Tab };
 const tabTitles: Record<Tab, string> = {
   portfolio: 'Portfolio',
   trades: 'Trade History',
-  'ai-analysis': 'AI Stock Analysis',
   reports: 'Weekly Reports',
   logs: 'System Logs',
   settings: 'Settings',
@@ -118,9 +116,6 @@ export default function Home() {
           )}
           {activeTab === 'trades' && (
             <TradeHistoryTab authFetch={authFetch} tradingMode={tradingMode} />
-          )}
-          {activeTab === 'ai-analysis' && (
-            <AIAnalysisTab authFetch={authFetch} tradingMode={tradingMode} />
           )}
           {activeTab === 'reports' && (
             <WeeklyReportsTab authFetch={authFetch} />

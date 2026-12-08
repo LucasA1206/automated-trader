@@ -189,9 +189,13 @@ export default function SettingsTab({ onModeChange, authFetch }: Props) {
         setAutomatedTrading(false);
         setSaveStatus('Automation paused');
       } else if (action === 'Close all paper positions') {
-        const res = await authFetch('/api/sell-all-ibkr', { method: 'POST' });
+        const res = await authFetch('/api/kill-switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Settings kill switch flatten & halt' }),
+        });
         const json = await res.json();
-        setSaveStatus(json.message || 'Orders submitted to close all positions');
+        setSaveStatus(json.status === 'halted' ? 'Kill switch activated: all positions flattened and bot halted' : 'Action submitted');
       } else if (action === 'Reset paper account') {
         await authFetch('/api/reset-pnl-history', { method: 'POST' });
         setSaveStatus('Paper account and history reset');
