@@ -1038,6 +1038,52 @@ class IBKRClient:
             logger.error("modify_stop_order failed for %s (order_id=%s): %s", ticker, stop_order_id, exc)
             return {"success": False, "ticker": ticker, "error": str(exc)}
 
+    # ── Market data & tradability (primary live data source) ─────────────────
+    _HIST_PACING_SECONDS = 0.35  # stay well under IBKR historical-data pacing limits
+
+    def get_historical_daily_bars(
+        self, symbol: str, lookback_days: int = 400,
+        exchange: str = "SMART", currency: str = "USD",
+    ):
+        """Adjusted daily OHLCV DataFrame (Open/High/Low/Close/Volume, DatetimeIndex) or None."""
+        try:
+            contract = Stock(symbol, exchange, currency)
+            if not self.ib.qualifyContracts(contract):
+                return None
+            years = max(1, math.ceil(lookback_days / 365))
+            bars = self.ib.reqHistoricalData(
+                contract, endDateTime="", durationStr=f"{years} Y" if years > 1 else f"{max(lookback_days, 30)} D",
+                barSizeSetting="1 day", whatToShow="ADJUSTED_LAST", useRTH=True, formatDate=1,
+            )
+            time.sleep(self._HIST_PACING_SECONDS)
+            if not bars:
+                return None
+            df = util.df(bars)
+            df = df.rename(columns=str.capitalize).set_index("Date")
+            df.index = __import__("pandas").to_datetime(df.index)
+            return df[["Open", "High", "Low", "Close", "Volume"]]
+        except Exception as exc:
+            logger.warning("IBKR historical bars failed for %s: %s", symbol, exc)
+            return None
+
+    def check_tradability(self, symbol: str, exchange: str = "SMART", currency: str = "USD") -> dict:
+        """Contract resolves AND a market-data snapshot/history is obtainable on this account."""
+        out = {"symbol": symbol, "exchange": exchange, "contract_ok": False, "data_ok": False, "error": None}
+        try:
+            contract = Stock(symbol, exchange, currency)
+            out["contract_ok"] = bool(self.ib.qualifyContracts(contract))
+            if out["contract_ok"]:
+                bars = self.ib.reqHistoricalData(
+                    contract, endDateTime="", durationStr="5 D", barSizeSetting="1 day",
+                    whatToShow="TRADES", useRTH=True, formatDate=1,
+                )
+                time.sleep(self._HIST_PACING_SECONDS)
+                out["data_ok"] = bool(bars)
+        except Exception as exc:
+            out["error"] = str(exc)
+        out["ok"] = out["contract_ok"] and out["data_ok"]
+        return out
+
     def get_spy_intraday_data(self) -> Optional[dict]:
         """
         Fetch SPY 1-minute intraday bars from IBKR connection to compute current price,
