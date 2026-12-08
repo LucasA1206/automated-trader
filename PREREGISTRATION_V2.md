@@ -28,4 +28,11 @@ Locked 2026-12-08. These are design values, not tuned. Changing one after result
 | Seed | 42 |
 
 ## Amendments
-(none)
+**A1 (2026-12-08, before any V2 backtest was run):** added execution and evaluation parameters that were missing from the table.
+- No-trade band: partial trades smaller than 2% of the portfolio are skipped (full exits and new entries are always traded). This avoids one-share daily churn.
+- Backtest window: 2008-01-02 to the end of the cache. Strategy signals start once 273 bars of history exist.
+- If no cash hurdle is available (no FRED, no BIL/SGOV history), no risk assets are held.
+- In-sample 2008-2016, out-of-sample 2017-2026. Nothing was fitted on either; the split only reports stability.
+- Sensitivity grid (reported in full, not selected from): TOP_N {2,3,4}; asset trend {150,200,250}d; momentum lookback {189,252,315}d.
+- 60/40 benchmark: SPY/IEF rebalanced monthly. Cash benchmark: BIL.
+- Leveraged ETF rule ships disabled: the cache has no QLD/TQQQ history.
