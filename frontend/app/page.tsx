@@ -5,6 +5,7 @@ import { useAuth } from '@/components/AuthContext';
 import LoginPage from '@/components/LoginPage';
 import Sidebar from '@/components/Sidebar';
 import PortfolioTab from '@/components/PortfolioTab';
+import PaperPortfolioTab from '@/components/PaperPortfolioTab';
 import TradeHistoryTab from '@/components/TradeHistoryTab';
 import SystemLogsTab from '@/components/SystemLogsTab';
 import SettingsTab from '@/components/SettingsTab';
@@ -101,8 +102,21 @@ export default function Home() {
               <span className="breadcrumb-current">{tabTitles[activeTab]}</span>
             </div>
             <div className="top-bar-badges">
-              <div className={tradingMode === 'live' ? 'badge-live' : 'badge-paper'}>
-                <span>{tradingMode === 'live' ? 'Live trading' : 'Paper trading'}</span>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <button
+                  onClick={() => setTradingMode('paper')}
+                  className={tradingMode === 'paper' ? 'badge-paper' : 'badge-currency-toggle'}
+                  style={{ cursor: 'pointer', border: tradingMode === 'paper' ? '2px solid #10b981' : undefined }}
+                >
+                  Paper Screen
+                </button>
+                <button
+                  onClick={() => setTradingMode('live')}
+                  className={tradingMode === 'live' ? 'badge-live' : 'badge-currency-toggle'}
+                  style={{ cursor: 'pointer', border: tradingMode === 'live' ? '2px solid #ef4444' : undefined }}
+                >
+                  Live Screen
+                </button>
               </div>
               <div className="badge-currency-toggle">
                 AUD / USD
@@ -111,8 +125,11 @@ export default function Home() {
           </div>
 
           {/* Active Tab View */}
-          {activeTab === 'portfolio' && (
-            <PortfolioTab authFetch={authFetch} tradingMode={tradingMode} />
+          {activeTab === 'portfolio' && tradingMode === 'paper' && (
+            <PaperPortfolioTab authFetch={authFetch} />
+          )}
+          {activeTab === 'portfolio' && tradingMode === 'live' && (
+            <PortfolioTab authFetch={authFetch} tradingMode="live" />
           )}
           {activeTab === 'trades' && (
             <TradeHistoryTab authFetch={authFetch} tradingMode={tradingMode} />

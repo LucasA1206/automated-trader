@@ -104,12 +104,11 @@ export default function SettingsTab({
       )}
 
       <div className="theme-card" style={{ marginBottom: 20 }}>
-        <h3 className="table-title-bold" style={{ marginBottom: 12 }}>Active Strategy (Locked — Amendment A3)</h3>
+        <h3 className="table-title-bold" style={{ marginBottom: 12 }}>Dual Paper Testing Strategies ($50,000 USD Virtual Equity Each)</h3>
         <div style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--text-secondary)' }}>
-          <div><strong>Strategy:</strong> <code>S06_gem_plus_gold</code> (Global Dual Momentum + Gold)</div>
-          <div><strong>Risk-On Universe (5 slots):</strong> SPY, QQQ, EFA, EEM, GLD (auto-switches to ASX / UCITS ≥ US$60k NLV on rebalance)</div>
-          <div><strong>Safe-Haven Fallback:</strong> IEF (&gt; 200d SMA) else BIL</div>
-          <div><strong>Rules:</strong> Monthly rebalance · Top 2 passing (12m &gt; cash hurdle &amp; close &gt; 200d SMA) at 50% each · 5% no-trade band · DrawdownBreaker L1 15% / L2 25% / L3 40%</div>
+          <div><strong>Strategy 1 (`trader_skill_weekly`):</strong> Weekly NASDAQ pre-open scan (Mon 08:30 ET) + restored 5-minute exit monitor (09:00–15:55 ET).</div>
+          <div><strong>Strategy 2 (`tauric_agents`):</strong> TauricResearch/TradingAgents (`TAURIC_API_KEY` backend-only) running Mon/Thu 09:45 ET with a 90% credit-budget circuit breaker.</div>
+          <div><strong>Live Account:</strong> Independent live IBKR screen, unaffected by paper virtual balances.</div>
         </div>
       </div>
 

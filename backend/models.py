@@ -53,8 +53,13 @@ class Trade(Base):
     # Sector at entry (for risk engine sector-cap gate)
     sector = Column(String(50), nullable=True)
 
+    # Strategy attribution (dual paper testing: 'trader_skill_weekly' | 'tauric_agents')
+    strategy_id = Column(String(40), default="trader_skill_weekly", nullable=True, index=True)
     # Strategy engine: 'momentum' (default) | 'mean_reversion'
     strategy_engine = Column(String(30), default="momentum", nullable=True)
+    # Take-profit targets (Target 1 / Target 2)
+    take_profit_price = Column(Float, nullable=True)
+    take_profit_2_price = Column(Float, nullable=True)
     # Progressive +0.75R breakeven stop flag: True once stop has moved to breakeven + cushion
     breakeven_moved = Column(Boolean, default=False, nullable=True)
 
@@ -129,6 +134,7 @@ class TradeJournalEntry(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     trade_id = Column(Integer, nullable=False, index=True)  # FK to trades.id
+    strategy_id = Column(String(40), nullable=True, index=True)
     # event_type: entry | partial_exit | stop_update | full_exit |
     #             time_exit | ma_exit | atr_expansion | pre_event_exit |
     #             trail_update | circuit_breaker
@@ -352,10 +358,12 @@ class PendingExitIntent(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     trade_id = Column(Integer, nullable=False, index=True)
+    strategy_id = Column(String(40), nullable=True, index=True)
     ticker = Column(String(10), nullable=False, index=True)
     reason = Column(String(50), nullable=False)
     details = Column(Text, nullable=True)
     shares = Column(Float, nullable=False)
+    scheduled_for_next_open = Column(Boolean, default=False, nullable=False)
     status = Column(String(20), default="pending", nullable=False)  # pending | submitted | filled | failed | cancelled
     order_id = Column(String(50), nullable=True)
     attempt_count = Column(Integer, default=0, nullable=False)
@@ -366,3 +374,37 @@ class PendingExitIntent(Base):
 
     def __repr__(self):
         return f"<PendingExitIntent {self.ticker} reason={self.reason} status={self.status}>"
+
+
+class StrategyAccountSnapshot(Base):
+    """Daily virtual equity snapshot per paper strategy ($50,000 USD starting equity each)."""
+    __tablename__ = "strategy_account_snapshots"
+    __table_args__ = (UniqueConstraint("date", "mode", "strategy_id", name="uq_strat_snap_date_mode_strat"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    date = Column(Date, nullable=False, index=True)
+    mode = Column(String(20), default="paper", nullable=False)
+    strategy_id = Column(String(40), nullable=False, index=True)
+    net_liq_usd = Column(Float, nullable=False)
+    cash_usd = Column(Float, nullable=False)
+    open_pnl_usd = Column(Float, default=0.0, nullable=False)
+    realised_pnl_usd = Column(Float, default=0.0, nullable=False)
+    total_fees_usd = Column(Float, default=0.0, nullable=False)
+    open_positions_count = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class TauricCreditLedger(Base):
+    """Persisted usage ledger for Tauric API data credits (3,000 cap) and AI credits (7,000 cap)."""
+    __tablename__ = "tauric_credit_ledger"
+
+    id = Column(Integer, primary_key=True, index=True)
+    run_date = Column(Date, nullable=False, index=True)
+    symbol = Column(String(20), nullable=True)
+    endpoint = Column(String(120), nullable=False)
+    data_credits = Column(Float, default=0.0, nullable=False)
+    input_tokens = Column(Integer, default=0, nullable=False)
+    output_tokens = Column(Integer, default=0, nullable=False)
+    ai_credits = Column(Float, default=0.0, nullable=False)
+    status = Column(String(20), default="ok", nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)

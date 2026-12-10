@@ -1,0 +1,11 @@
+{
+  "source": "Shortlist from Q3 2026 13F (filed 2026-11-16), House PTRs (filed 2026-12-08), SEC XBRL screen (2026-12-09), equal-weighted",
+  "as_of": "2026-12-09",
+  "weights": [
+    {"ticker": "LRCX", "name": "Lam Research Corp", "weight": 20.00},
+    {"ticker": "KLAC", "name": "KLA Corp", "weight": 20.00},
+    {"ticker": "MSFT", "name": "Microsoft Corp", "weight": 20.00},
+    {"ticker": "AMZN", "name": "Amazon.com Inc", "weight": 20.00},
+    {"ticker": "FOXA", "name": "Fox Corp", "weight": 20.00}
+  ]
+}

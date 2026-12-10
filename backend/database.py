@@ -158,11 +158,25 @@ def init_db():
         ("alpha_pct", "FLOAT"),
         ("strategy_engine", "VARCHAR(30) DEFAULT 'momentum'"),
         ("breakeven_moved", "BOOLEAN DEFAULT FALSE"),
+        ("strategy_id", "VARCHAR(40) DEFAULT 'trader_skill_weekly'"),
+        ("take_profit_price", "FLOAT"),
+        ("take_profit_2_price", "FLOAT"),
     ]
     for col_name, col_type in new_cols:
         try:
             with engine.begin() as conn:
                 conn.execute(text(f"ALTER TABLE trades ADD COLUMN {col_name} {col_type}"))
+        except Exception:
+            pass
+
+    for tbl, col_name, col_type in [
+        ("pending_exit_intents", "strategy_id", "VARCHAR(40)"),
+        ("pending_exit_intents", "scheduled_for_next_open", "BOOLEAN DEFAULT FALSE"),
+        ("trade_journal_entries", "strategy_id", "VARCHAR(40)"),
+    ]:
+        try:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_type}"))
         except Exception:
             pass
 

@@ -57,3 +57,19 @@ git show pre-s06-cleanup:<path>
 | `backend/strategy/ai_layer.py` | Unused Gemini/DeepSeek candidate veto module (zero live references). | Retired |
 | `backend/benchmark/run_all.py`, `run_phase2.py`, `run_phase3_admission.py`, `simulator.py`, `benchmarks.py` | Superseded Phase 1–3 benchmark scripts. | `backend/benchmark/run_v2.py` & `run_16_strategies.py` |
 | `backend/tests/test_phase2_candidates.py`, `test_regime_failsafe.py` | Tests exclusively covering deleted `candidates.py` and `risk_engine.py`. | `backend/tests/test_v2_core.py`, `test_v2_execution_and_gates.py` |
+
+## Dual Paper Harness Deletions (Recoverable via `pre-dual-paper-v3`)
+
+All files removed when retiring `S06_gem_plus_gold` and promotion gates remain recoverable via:
+
+```bash
+git show pre-dual-paper-v3:<path>
+```
+
+| Path | Reason | Replacement |
+| :--- | :--- | :--- |
+| `backend/strategy/gem_gold_strategy.py` | Retired `S06_gem_plus_gold` per Section 5. | `trader_skill_strategy.py` & `tauric_strategy.py` |
+| `backend/strategy/promotion_gate.py` | Removed promotion gate flow per Section 5 (Kill Switch moved to `services/broker_actions.py`). | `services/broker_actions.py` |
+| `backend/strategy/executor.py` | Retired S06 monthly rebalance executor. | `trader_skill_strategy.py` & `tauric_strategy.py` |
+| `backend/strategy/universe_map.py`, `tiers.py`, `tier2_sleeves.py` | S06/Tiered-only universe & tier scaffolding. | Retired |
+| `backend/tests/test_v2_core.py`, `test_v2_execution_and_gates.py` | S06 & promotion-gate tests. | `backend/tests/test_dual_paper_strategies.py` |

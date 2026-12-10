@@ -1,11 +1,13 @@
 """
-scheduler.py — APScheduler configuration for the automated systematic trader.
+scheduler.py — APScheduler configuration for Dual-Strategy Paper Testing & Live Monitoring.
 
-Schedule (all times Eastern, Mon-Fri unless noted):
-  09:35 ET  market_open_execution — execute pending exits, monthly rebalance / breaker trades, stops
-  16:15 ET  eod_snapshot          — capture daily NetLiquidation snapshot
-  16:25 ET  daily_reconciliation  — reconcile IBKR positions, open orders, stops, and cash
-  Sat 09:00 weekly_report         — observational weekly narrative report
+Schedule (Eastern Time):
+  Mon 08:30 ET            trader_skill_weekly_scan — Strategy 1 weekly NASDAQ scan & paper orders
+  Mon-Fri 09:00-15:55/5m  exit_monitor             — Strategy 1 restored exit monitor (4 caveats fixed)
+  Mon,Thu 09:45 ET        tauric_agents_cycle      — Strategy 2 Tauric TradingAgents cycle (credit-guarded)
+  Mon-Fri 16:15 ET        eod_snapshot             — Virtual $50k paper snapshots + live snapshot
+  Mon-Fri 16:25 ET        daily_reconciliation     — Broker position/order/cash reconciliation
+  Sat 09:00 ET            weekly_report            — Observational weekly narrative report
 """
 
 import logging
@@ -21,7 +23,9 @@ def create_scheduler() -> BackgroundScheduler:
     from jobs import (
         job_daily_reconciliation,
         job_eod_snapshot,
-        job_market_open_execution,
+        job_exit_monitor,
+        job_tauric_agents_cycle,
+        job_trader_skill_weekly_scan,
         job_weekly_report,
     )
     from strategy.config import get_system_config
@@ -30,12 +34,32 @@ def create_scheduler() -> BackgroundScheduler:
     cfg = get_system_config()
 
     scheduler.add_job(
-        func=job_market_open_execution,
-        trigger=CronTrigger(day_of_week="mon-fri", hour=9, minute=35, timezone=ET),
-        id="market_open_execution",
-        name="Market-Open Automated Execution (09:35 ET)",
+        func=job_trader_skill_weekly_scan,
+        trigger=CronTrigger(day_of_week="mon", hour=8, minute=30, timezone=ET),
+        id="trader_skill_weekly_scan",
+        name="Strategy 1: Trader-Skill Weekly Pre-Open Scan (Mon 08:30 ET)",
         replace_existing=True,
-        misfire_grace_time=600,
+        misfire_grace_time=1800,
+        max_instances=1,
+    )
+
+    scheduler.add_job(
+        func=job_exit_monitor,
+        trigger=CronTrigger(day_of_week="mon-fri", hour="9-15", minute="*/5", timezone=ET),
+        id="exit_monitor",
+        name="Strategy 1: Exit Monitor (5m, 09:00-15:55 ET)",
+        replace_existing=True,
+        misfire_grace_time=120,
+        max_instances=1,
+    )
+
+    scheduler.add_job(
+        func=job_tauric_agents_cycle,
+        trigger=CronTrigger(day_of_week="mon,thu", hour=9, minute=45, timezone=ET),
+        id="tauric_agents_cycle",
+        name="Strategy 2: Tauric TradingAgents Cycle (Mon/Thu 09:45 ET)",
+        replace_existing=True,
+        misfire_grace_time=1800,
         max_instances=1,
     )
 
@@ -43,7 +67,7 @@ def create_scheduler() -> BackgroundScheduler:
         func=job_eod_snapshot,
         trigger=CronTrigger(day_of_week="mon-fri", hour=16, minute=15, timezone=ET),
         id="eod_snapshot",
-        name="EOD NetLiq Snapshot (16:15 ET)",
+        name="EOD Virtual Paper & Live Snapshots (16:15 ET)",
         replace_existing=True,
         misfire_grace_time=300,
         max_instances=1,

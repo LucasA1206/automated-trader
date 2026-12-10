@@ -147,3 +147,39 @@ def liquidate_single_position(
         }
     finally:
         client.disconnect()
+
+
+def trigger_kill_switch(db: Session, client, actor: str = "operator", reason: str = "Manual kill switch") -> dict:
+    """Emergency flatten-and-halt: disables trading, cancels all open orders, closes all broker positions."""
+    from database import get_setting, log_event, set_setting
+    from strategy.alerting import emit_alert
+
+    set_setting(db, "kill_switch_halted", "true")
+    set_setting(db, "trader_enabled", "false")
+    trading_mode = get_setting(db, "trading_mode", "paper")
+
+    cancelled = 0
+    results = []
+    if client is not None:
+        try:
+            cancelled = int(client.cancel_all_open_orders() or 0)
+        except Exception as exc:
+            logger.error("[KillSwitch] cancel_all_open_orders failed: %s", exc)
+        for pos in (client.get_positions() or []):
+            ticker = pos.get("ticker")
+            shares = float(pos.get("shares") or 0)
+            if ticker and shares != 0:
+                results.append(close_position_on_broker(db, client, ticker, shares, trading_mode, log_prefix="KILL_SWITCH"))
+
+    log_event(db, "risk", f"KILL SWITCH triggered by {actor}: {reason} (cancelled={cancelled}, closed={len(results)})", "ERROR")
+    emit_alert(
+        db,
+        alert_key=f"kill_switch:{datetime.now(timezone.utc).date().isoformat()}",
+        severity="critical",
+        category="risk",
+        title="KILL SWITCH ACTIVATED — Bot flattened and halted",
+        message=f"Triggered by {actor}: {reason}. Cancelled {cancelled} orders, closed {len(results)} positions.",
+        details={"actor": actor, "reason": reason, "cancelled_orders": cancelled, "closed_positions": len(results)},
+        cooldown_minutes=0,
+    )
+    return {"status": "halted", "cancelled_orders": cancelled, "closed_positions": results}

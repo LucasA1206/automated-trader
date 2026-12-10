@@ -1,0 +1,81 @@
+{
+  "as_of": "2026-12-09T22:25:39Z",
+  "source": "yahoo",
+  "note": "Delayed quotes for alerts and sizing checks. Your broker's price is the one that fills.",
+  "prices": {
+    "NVDA": 132.82,
+    "MU": 739.08,
+    "LRCX": 191.72,
+    "AMAT": 325.98,
+    "MSFT": 457.89,
+    "AMZN": 257.55,
+    "AVGO": 316.37,
+    "META": 651.17,
+    "APP": 437.0,
+    "KLAC": 143.6,
+    "SHOP": 154.08,
+    "FOXA": 71.03
+  },
+  "detail": {
+    "NVDA": {
+      "prev_close": 129.86,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    },
+    "MU": {
+      "prev_close": 665.0546,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    },
+    "LRCX": {
+      "prev_close": 188.965,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    },
+    "AMAT": {
+      "prev_close": 316.38,
+      "time": "2026-12-09T21:00:00Z",
+      "source": "yahoo"
+    },
+    "MSFT": {
+      "prev_close": 476.88,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    },
+    "AMZN": {
+      "prev_close": 259.43,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    },
+    "AVGO": {
+      "prev_close": 312.04,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    },
+    "META": {
+      "prev_close": 660.62,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    },
+    "APP": {
+      "prev_close": 433.38,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    },
+    "KLAC": {
+      "prev_close": 139.71,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    },
+    "SHOP": {
+      "prev_close": 150.85,
+      "time": "2026-12-09T21:00:00Z",
+      "source": "yahoo"
+    },
+    "FOXA": {
+      "prev_close": 71.03,
+      "time": "2026-12-09T21:00:01Z",
+      "source": "yahoo"
+    }
+  }
+}

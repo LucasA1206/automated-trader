@@ -1,4 +1,4 @@
 #!/bin/sh
 set -e
-python -m pytest backend/tests/test_v2_core.py backend/tests/test_v2_execution_and_gates.py backend/tests/test_phase1_harness.py backend/tests/test_broker_actions.py backend/tests/test_ibkr_order_cleanup.py -q -p no:cacheprovider
+python -m pytest backend/tests/test_dual_paper_strategies.py backend/tests/test_phase1_harness.py backend/tests/test_broker_actions.py backend/tests/test_ibkr_order_cleanup.py -q -p no:cacheprovider
 cd frontend && npm run typecheck

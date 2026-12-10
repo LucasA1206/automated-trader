@@ -512,11 +512,9 @@ def get_logs(
 @app.get("/api/settings", dependencies=[Depends(require_auth)])
 def get_settings(db: Session = Depends(get_db)):
     """Returns all operational settings."""
-    from strategy.executor import DEFAULT_STRATEGY_NAME
     settings = {s.key: s.value for s in db.query(Setting).all()}
     settings["account_type"] = _normalize_account_type(settings.get("account_type"))
     settings["paper_strategy"] = _normalize_paper_strategy(settings.get("paper_strategy"), settings.get("account_type"))
-    settings["active_strategy"] = settings.get("active_strategy") or DEFAULT_STRATEGY_NAME
     if "live_trading_enabled" not in settings:
         settings["live_trading_enabled"] = "false"
     if "trading_mode" not in settings:
@@ -541,13 +539,6 @@ def update_settings(body: SettingsBulkUpdate, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="account_type must be 'trading_cash' or 'investment_cash'")
     if "paper_strategy" in updates and updates["paper_strategy"] not in ("cash", "margin"):
         raise HTTPException(status_code=400, detail="paper_strategy must be 'cash' or 'margin'")
-    if "active_strategy" in updates:
-        from strategy.executor import DEFAULT_STRATEGY_NAME
-        if str(updates["active_strategy"]).strip() != DEFAULT_STRATEGY_NAME:
-            raise HTTPException(
-                status_code=400,
-                detail=f"active_strategy must be '{DEFAULT_STRATEGY_NAME}'",
-            )
 
     for key, value in updates.items():
         set_setting(db, key, str(value))
@@ -591,7 +582,7 @@ class KillSwitchRequest(BaseModel):
 @app.post("/api/kill-switch", dependencies=[Depends(require_admin)])
 def activate_kill_switch(body: KillSwitchRequest = KillSwitchRequest(), db: Session = Depends(get_db)):
     """Immediately cancel all open orders, liquidate all broker positions, and halt the bot."""
-    from strategy.promotion_gate import trigger_kill_switch
+    from services.broker_actions import trigger_kill_switch
     trading_mode = get_setting(db, "trading_mode", "paper")
     client = IBKRClient(trading_mode=trading_mode)
     connected = client.connect(retries=2, delay=2)
@@ -605,9 +596,8 @@ def activate_kill_switch(body: KillSwitchRequest = KillSwitchRequest(), db: Sess
 @app.post("/api/kill-switch/reset", dependencies=[Depends(require_admin)])
 def reset_kill_switch(db: Session = Depends(get_db)):
     """Re-enable automated trading after operator review of a kill switch or reconciliation halt."""
-    from strategy.executor import KILL_SWITCH_KEY
     from strategy.reconciliation import RECON_HALT_KEY
-    set_setting(db, KILL_SWITCH_KEY, "false")
+    set_setting(db, "kill_switch_halted", "false")
     set_setting(db, RECON_HALT_KEY, "false")
     set_setting(db, "trader_enabled", "true")
     db.add(SystemLog(
@@ -957,23 +947,26 @@ def trigger_weekly_report(db: Session = Depends(get_db)):
     return {"status": "ok", "report": report}
 
 
-# ─── Read-Only Strategy Monitoring & Paper Test Rebalance (V2) ───────────
-@app.get("/api/strategy/status", dependencies=[Depends(require_auth)])
-def get_strategy_status(db: Session = Depends(get_db)):
-    """Read-only monitoring snapshot: tier, domain, sleeves, breaker, rebalance log, promotion gate."""
+# ─── Dual Paper Strategy Testing Endpoints ($50,000 USD Virtual Equity Each) ─
+@app.get("/api/paper/strategies", dependencies=[Depends(require_auth)])
+def get_paper_strategies(db: Session = Depends(get_db)):
+    """
+    Returns DB-tracked virtual $50,000 USD accounts for BOTH paper strategies:
+      1. `trader_skill_weekly` (jakeschincariol/trader-skill weekly scan + restored exit monitor)
+      2. `tauric_agents`       (TauricResearch/TradingAgents via TAURIC_API_KEY + credit guard)
+    Does NOT pull shared IBKR paper NetLiquidation.
+    """
     import json as _json
-    from strategy import universe_map as um
-    from strategy.executor import (
-        BREAKER_STATE_KEY,
-        DEFAULT_STRATEGY_NAME,
-        DOMAIN_SETTING_KEY,
-        KILL_SWITCH_KEY,
-        REBALANCE_LOG_KEY,
-        SLOTS_SNAPSHOT_KEY,
+    from models import StrategyAccountSnapshot
+    from strategy.paper_accounts import (
+        PAPER_STARTING_EQUITY_USD,
+        PAPER_STRATEGIES,
+        STRATEGY_TAURIC,
+        STRATEGY_TRADER_SKILL,
+        compute_virtual_account,
     )
-    from strategy.promotion_gate import PROMOTION_RECORD_KEY, evaluate_promotion_gate
-    from strategy.reconciliation import RECON_HALT_KEY, RECON_LAST_KEY
-    from strategy.tiers import select_tier
+    from strategy.tauric_strategy import TAURIC_RUN_LOG_SETTING, get_credit_usage
+    from strategy.trader_skill_strategy import WEEKLY_SCAN_LOG_SETTING
 
     def _j(key, default):
         raw = get_setting(db, key, None)
@@ -984,46 +977,105 @@ def get_strategy_status(db: Session = Depends(get_db)):
         except Exception:
             return default
 
-    trading_mode = get_setting(db, "trading_mode", "paper")
-    rebalance_log = _j(REBALANCE_LOG_KEY, [])
-    latest_run = rebalance_log[-1] if rebalance_log else None
-    last_nlv = float(latest_run["nlv_usd"]) if latest_run and latest_run.get("nlv_usd") else 5000.0
-    plan = select_tier(last_nlv)
-    rate_info = get_fx_rate()
-    promo_eval = evaluate_promotion_gate(db).to_dict()
-    slots_snapshot = _j(SLOTS_SNAPSHOT_KEY, None)
+    # Pull live prices for currently open paper tickers only (never IBKR NetLiquidation)
+    live_prices: dict[str, float] = {}
+    open_paper_tickers = {
+        t.ticker
+        for t in db.query(Trade)
+        .filter(Trade.mode == "paper", Trade.strategy_id.in_(PAPER_STRATEGIES), Trade.status.in_(["open", "sold_half"]))
+        .all()
+    }
+    if open_paper_tickers:
+        try:
+            from strategy.data_layer import fetch_ohlcv
+            for sym in open_paper_tickers:
+                df = fetch_ohlcv(sym, period="5d")
+                if df is not None and not df.empty:
+                    live_prices[sym] = float(df["Close"].iloc[-1])
+        except Exception:
+            pass
 
+    strategies_payload = {}
+    for sid in PAPER_STRATEGIES:
+        acct = compute_virtual_account(db, sid, live_prices=live_prices, starting_equity_usd=PAPER_STARTING_EQUITY_USD)
+        snaps = (
+            db.query(StrategyAccountSnapshot)
+            .filter(StrategyAccountSnapshot.mode == "paper", StrategyAccountSnapshot.strategy_id == sid)
+            .order_by(StrategyAccountSnapshot.date.asc())
+            .all()
+        )
+        recent_trades = (
+            db.query(Trade)
+            .filter(Trade.mode == "paper", Trade.strategy_id == sid)
+            .order_by(Trade.id.desc())
+            .limit(50)
+            .all()
+        )
+        acct["equity_curve"] = [
+            {"date": s.date.isoformat(), "net_liq_usd": s.net_liq_usd, "cash_usd": s.cash_usd}
+            for s in snaps
+        ]
+        acct["trades"] = [
+            {
+                "id": t.id,
+                "ticker": t.ticker,
+                "shares": t.shares,
+                "buy_price": t.buy_price,
+                "sell_price": t.sell_price,
+                "buy_time": t.buy_time.isoformat() if t.buy_time else None,
+                "sell_time": t.sell_time.isoformat() if t.sell_time else None,
+                "status": t.status,
+                "pnl": t.pnl,
+                "pnl_pct": t.pnl_pct,
+                "fees": t.fees,
+                "stop_price": t.stop_price,
+                "take_profit_price": t.take_profit_price,
+                "take_profit_2_price": t.take_profit_2_price,
+                "ai_reason": t.ai_reason,
+            }
+            for t in recent_trades
+        ]
+        if sid == STRATEGY_TRADER_SKILL:
+            acct["display_name"] = "Strategy 1: Trader-Skill Weekly"
+            acct["schedule"] = "Weekly scan Mon 08:30 ET · 5-min exit monitor 09:00-15:55 ET"
+            acct["run_log"] = list(reversed(_j(WEEKLY_SCAN_LOG_SETTING, [])[-10:]))
+        elif sid == STRATEGY_TAURIC:
+            acct["display_name"] = "Strategy 2: Tauric TradingAgents"
+            acct["schedule"] = "Mon & Thu 09:45 ET · 90% credit circuit breaker"
+            acct["run_log"] = list(reversed(_j(TAURIC_RUN_LOG_SETTING, [])[-10:]))
+            acct["credits"] = get_credit_usage(db)
+        strategies_payload[sid] = acct
+
+    rate_info = get_fx_rate()
     return {
-        "active_strategy": DEFAULT_STRATEGY_NAME,
-        "trading_mode": trading_mode,
-        "live_trading_enabled": get_setting(db, "live_trading_enabled", "false").lower() == "true",
+        "starting_equity_usd": PAPER_STARTING_EQUITY_USD,
         "trader_enabled": get_setting(db, "trader_enabled", "true").lower() == "true",
-        "kill_switch_halted": get_setting(db, KILL_SWITCH_KEY, "false").lower() == "true",
-        "reconciliation_halted": get_setting(db, RECON_HALT_KEY, "false").lower() == "true",
-        "reconciliation_last": _j(RECON_LAST_KEY, None),
-        "tier": plan.tier,
-        "tier2_ready": {"C_premium": plan.sleeve_c_enabled, "D_trend": plan.sleeve_d_enabled},
-        "universe_domain": get_setting(db, DOMAIN_SETTING_KEY, um.US),
-        "slots_snapshot": slots_snapshot,
-        "breaker": _j(BREAKER_STATE_KEY, {"level": 0, "hard_peak": 0.0, "rebased_peak": 0.0, "days_at_level": 0, "events": []}),
-        "promotion_gate": promo_eval,
-        "promotion_record": _j(PROMOTION_RECORD_KEY, None),
-        "rebalance_log": list(reversed(rebalance_log[-25:])),
-        "latest_weights": latest_run.get("target_weights", {}) if latest_run else {},
-        "account_currency": "USD",
-        "display_currency": "AUD",
+        "kill_switch_halted": get_setting(db, "kill_switch_halted", "false").lower() == "true",
         "usd_aud_rate": rate_info.get("rate"),
+        "strategies": strategies_payload,
     }
 
 
-@app.post("/api/strategy/rebalance/force-test", dependencies=[Depends(require_admin)])
-def force_paper_test_rebalance(background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    """Paper-mode-only forced test rebalance so the bot completes >=2 paper rebalances."""
-    if get_setting(db, "trading_mode", "paper") != "paper":
-        raise HTTPException(status_code=403, detail="Forced test rebalance is only permitted in paper mode.")
-    from jobs import job_market_open_execution
-    background_tasks.add_task(job_market_open_execution, True)
-    return {"status": "triggered", "message": "Forced paper test rebalance queued."}
+@app.post("/api/paper/strategy/{strategy_id}/run", dependencies=[Depends(require_admin)])
+def trigger_paper_strategy_run(strategy_id: str, background_tasks: BackgroundTasks):
+    """Trigger an immediate paper run for `trader_skill_weekly` or `tauric_agents` (admin only)."""
+    from jobs import job_tauric_agents_cycle, job_trader_skill_weekly_scan
+    from strategy.paper_accounts import STRATEGY_TAURIC, STRATEGY_TRADER_SKILL
+
+    if strategy_id == STRATEGY_TRADER_SKILL:
+        background_tasks.add_task(job_trader_skill_weekly_scan)
+        return {"status": "triggered", "strategy_id": strategy_id}
+    if strategy_id == STRATEGY_TAURIC:
+        background_tasks.add_task(job_tauric_agents_cycle)
+        return {"status": "triggered", "strategy_id": strategy_id}
+    raise HTTPException(status_code=400, detail=f"Unknown paper strategy_id: {strategy_id}")
+
+
+@app.post("/api/paper/liquidate-legacy-s06", dependencies=[Depends(require_admin)])
+def trigger_legacy_s06_paper_liquidation(db: Session = Depends(get_db)):
+    """Sell any open IBKR paper positions left over from retired S06_gem_plus_gold."""
+    from jobs import liquidate_legacy_s06_paper_positions
+    return liquidate_legacy_s06_paper_positions(db=db)
 
 
 # ─── Entrypoint ───────────────────────────────────────────────────────────

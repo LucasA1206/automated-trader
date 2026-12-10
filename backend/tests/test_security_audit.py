@@ -101,7 +101,7 @@ class TestSecurityHardening(unittest.TestCase):
         endpoints = [
             ("/api/kill-switch", {"reason": "test"}),
             ("/api/kill-switch/reset", None),
-            ("/api/strategy/rebalance/force-test", None),
+            ("/api/paper/strategy/trader_skill_weekly/run", None),
             ("/api/trigger-snapshot", None),
         ]
         for path, body in endpoints:

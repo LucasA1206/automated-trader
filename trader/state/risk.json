@@ -1,0 +1,78 @@
+{
+  "date": "2026-12-09",
+  "paper": true,
+  "results": [
+    {
+      "index": 1,
+      "symbol": "LRCX",
+      "side": "buy",
+      "amount": "3 shares",
+      "value_usd": 575.16,
+      "fingerprint": "a6e4c2ada70e6c56",
+      "verdict": "PASS",
+      "reasons": [],
+      "warnings": [
+        "advanced order (bracket): check every leg before you say yes"
+      ]
+    },
+    {
+      "index": 2,
+      "symbol": "KLAC",
+      "side": "buy",
+      "amount": "4 shares",
+      "value_usd": 574.4,
+      "fingerprint": "603a4c3f407ead08",
+      "verdict": "PASS",
+      "reasons": [],
+      "warnings": [
+        "advanced order (bracket): check every leg before you say yes"
+      ]
+    },
+    {
+      "index": 3,
+      "symbol": "MSFT",
+      "side": "buy",
+      "amount": "1 shares",
+      "value_usd": 457.89,
+      "fingerprint": "0e27f920c86a9da7",
+      "verdict": "PASS",
+      "reasons": [],
+      "warnings": [
+        "advanced order (bracket): check every leg before you say yes"
+      ]
+    },
+    {
+      "index": 4,
+      "symbol": "AMZN",
+      "side": "buy",
+      "amount": "2 shares",
+      "value_usd": 515.1,
+      "fingerprint": "65904f588cefcd32",
+      "verdict": "PASS",
+      "reasons": [],
+      "warnings": [
+        "advanced order (bracket): check every leg before you say yes"
+      ]
+    },
+    {
+      "index": 5,
+      "symbol": "FOXA",
+      "side": "buy",
+      "amount": "8 shares",
+      "value_usd": 568.24,
+      "fingerprint": "8ae635db02d2994b",
+      "verdict": "PASS",
+      "reasons": [],
+      "warnings": [
+        "advanced order (bracket): check every leg before you say yes"
+      ]
+    }
+  ],
+  "pass": 5,
+  "block": 0,
+  "warnings": [],
+  "cash_after": 309.21,
+  "prices_as_of": "2026-12-09T22:25:39Z",
+  "checked_at": "2026-12-09T22:28:23",
+  "orders_file": "trader/orders.json"
+}

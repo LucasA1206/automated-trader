@@ -1,23 +1,22 @@
-# Current System Architecture (V2 Automated Systematic Trader — `S06_gem_plus_gold`)
+# Current System Architecture (Dual-Strategy Paper Testing Harness)
 
-## 1. Entry Points
-- **Backend API & Scheduler**: [api_server.py](file:///c:/Users/lucas/projects/automated-trader/backend/api_server.py) (FastAPI + lifespan startup for APScheduler and IBKR keepalive; read-only monitoring + Kill Switch).
-- **Scheduler**: [scheduler.py](file:///c:/Users/lucas/projects/automated-trader/backend/scheduler.py):
-  - `09:35 ET` Mon–Fri `market_open_execution` — executes queued `PendingExitIntent`s, runs `AutomatedExecutor`, and evaluates the paper-to-live promotion gate.
-  - `16:15 ET` Mon–Fri `eod_snapshot` — captures daily NetLiquidation snapshot.
-  - `16:25 ET` Mon–Fri `daily_reconciliation` — reconciles IBKR positions, open orders, and cash against DB.
-  - `Sat 09:00 ET` `weekly_report` — generates observational weekly narrative report (never decides trades).
-- **Broker Client**: [trader.py](file:///c:/Users/lucas/projects/automated-trader/backend/trader.py) (`IBKRClient` via `ib_insync`, paper port `4004` / live port `4003`, `DU*`/`U*` mode-verified account lock, historical bars, and tradability checks).
+## 1. Entry Points & Schedule
+- **Backend API & Scheduler**: [api_server.py](file:///c:/Users/lucas/projects/automated-trader/backend/api_server.py) (FastAPI + APScheduler + IBKR keepalive).
+- **Scheduler** ([scheduler.py](file:///c:/Users/lucas/projects/automated-trader/backend/scheduler.py), Eastern Time):
+  - `Mon 08:30 ET` `trader_skill_weekly_scan` — Strategy 1 (`trader_skill_weekly`) weekly NASDAQ pre-open scan & automated paper order placement.
+  - `Mon–Fri 09:00–15:55 / 5m` `exit_monitor` — Strategy 1 restored exit monitor (`exit_engine.py` + `mean_reversion_engine.py`) with all 4 legacy caveats fixed.
+  - `Mon & Thu 09:45 ET` `tauric_agents_cycle` — Strategy 2 (`tauric_agents`) Tauric TradingAgents cycle with sliding-window rate limiter and 90% credit circuit breaker.
+  - `Mon–Fri 16:15 ET` `eod_snapshot` — DB-tracked virtual `$50,000` paper snapshots (`StrategyAccountSnapshot`) for both strategies + live `AccountSnapshot`.
+  - `Mon–Fri 16:25 ET` `daily_reconciliation` — broker vs DB reconciliation.
+  - `Sat 09:00 ET` `weekly_report` — observational weekly report.
 
-## 2. Strategy, Risk & Data Architecture
-- **Active Strategy**: [gem_gold_strategy.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/gem_gold_strategy.py) (`S06_gem_plus_gold`, Amendment A3 in [PREREGISTRATION_V2.md](file:///c:/Users/lucas/projects/automated-trader/PREREGISTRATION_V2.md)):
-  - **5 Risk-On Slots**: `SPY`, `QQQ`, `EFA`, `EEM`, `GLD` (requires `252d return > cash hurdle` AND `close > 200d SMA`, scored by `0.5 * 126d + 0.5 * 252d`, Top 2 at 50% each).
-  - **2 Safe-Haven Slots**: `IEF` if `close > 200d SMA`, else `BIL` (absorbs any unfilled 50% slot).
-  - **Cadence**: monthly rebalance on the 1st trading day of each month (prior month-end close signal), 5% no-trade band, `hold_existing=True` mid-month unless breaker escalates. 6× ATR stop disabled (per A3 ablation).
-- **Drawdown Breaker**: [breaker.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/breaker.py) — monotonic equity-curve ladder (L1 15% → 0.5x risk-on to BIL, L2 25% → 100% safe-haven/BIL, L3 40% → flatten & halt), automatic de-escalation for L1/L2 after 21 trading days + `SPY > 200d SMA`.
-- **Universe Map & Tiers**: [universe_map.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/universe_map.py) (7-slot US → ASX/UCITS switch at US$60k NLV with ±10% hysteresis on rebalance days after IBKR tradability check), [tiers.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/tiers.py), and gated stubs in [tier2_sleeves.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/tier2_sleeves.py).
-- **Data Layer**: [data_providers.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/data_providers.py) (`IBKR → yfinance → Alpaca → Tiingo`; EODHD backtest-only), [fred_provider.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/fred_provider.py) (`DTB3`/`VIXCLS` with `BIL`/`SGOV` fallback), [data_validation.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/data_validation.py) (fail-closed validator).
-- **Execution, Reconciliation & Promotion**: [executor.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/executor.py), [reconciliation.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/reconciliation.py), [promotion_gate.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/promotion_gate.py) (6-gate automatic paper-to-live promotion backed by `v2_a3_results.json` + emergency Kill Switch `POST /api/kill-switch`).
+## 2. Dual Paper Virtual Sub-Accounts & Strategies
+- **Virtual Accounting** ([paper_accounts.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/paper_accounts.py)): Both `trader_skill_weekly` and `tauric_agents` start at `$50,000.00 USD` strictly in DB (`virtual_net_liq = 50_000 + realised_pnl + unrealised_pnl - open_fees`). No global IBKR position cap; shared-ticker exits isolate shares and `stop_order_id` per `strategy_id`.
+- **Strategy 1** ([trader_skill_strategy.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/trader_skill_strategy.py) + vendored `backend/vendor/trader_skill/` + [exit_engine.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/exit_engine.py)): Weekly NASDAQ scan (`GEMINI_API_KEY`) → automated DAY limit buys with attached native GTC stops + TP1/TP2 targets → 5-minute exit monitor.
+- **Strategy 2** ([tauric_strategy.py](file:///c:/Users/lucas/projects/automated-trader/backend/strategy/tauric_strategy.py)): `https://api.tauric.ai` (`TAURIC_API_KEY` backend-only) thesis + technicals + `model="tauric"` decision → automated paper buys/sells with persisted `TauricCreditLedger` (3,000 data / 7,000 AI caps, 90% hard circuit breaker).
+- **Live Account**: Completely independent live IBKR screen and accounting (`PortfolioTab.tsx`), unaffected by paper virtual balances.
 
 ## 3. Frontend
-Next.js 16 read-only monitoring dashboard (`PortfolioTab.tsx`, `TradeHistoryTab.tsx`, `WeeklyReportsTab.tsx`, `SystemLogsTab.tsx`, `SettingsTab.tsx`): displays positions, equity curve, 7-slot trend/momentum table, universe domain, drawdown breaker state, rebalance log, paper-to-live promotion gate progress, and the Kill Switch.
+Next.js 16 dashboard with top-level **Paper Screen** / **Live Screen** switcher:
+- **Paper Screen** ([PaperPortfolioTab.tsx](file:///c:/Users/lucas/projects/automated-trader/frontend/components/PaperPortfolioTab.tsx)): Two dedicated strategy tabs (`Strategy 1: Trader-Skill Weekly` and `Strategy 2: Tauric TradingAgents`), each showing its `$50,000` virtual Net Liq, Cash, Open/Realised P&L, Fees, Open Positions, Trades, Tauric Credit Budget bar (Tab 2), Run Now, Legacy S06 Liquidation, and Kill Switch.
+- **Live Screen** ([PortfolioTab.tsx](file:///c:/Users/lucas/projects/automated-trader/frontend/components/PortfolioTab.tsx)): Clean live IBKR monitoring + Kill Switch (all `S06_gem_plus_gold` and promotion-gate UI removed).

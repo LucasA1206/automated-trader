@@ -56,7 +56,8 @@ Now go to the **Variables** tab and add all of these:
 
 ```
 DATABASE_URL          = (paste from PostgreSQL service above)
-GEMINI_API_KEY        = your_gemini_key       (optional: weekly narrative report only, never decides trades)
+GEMINI_API_KEY        = your_gemini_key       (BACKEND ONLY: Strategy 1 weekly trader-skill scan & weekly report)
+TAURIC_API_KEY        = your_tauric_api_key   (BACKEND ONLY: Strategy 2 Tauric TradingAgents API — never expose to Vercel/NEXT_PUBLIC_*)
 FRED_API_KEY          = your_fred_api_key     (BACKEND ONLY: risk-free rate DTB3 & VIXCLS; falls back to BIL/SGOV if unset)
 ALPACA_API_KEY        = your_alpaca_key       (optional fallback data source)
 ALPACA_SECRET_KEY     = your_alpaca_secret    (optional fallback data source)
@@ -64,7 +65,7 @@ TIINGO_API_KEY        = your_tiingo_key       (optional fallback data source)
 IB_HOST               = ib-gateway  (← name of IB Gateway service below)
 ```
 
-> **🔒 Security Note on `FRED_API_KEY`**: `FRED_API_KEY` is a **backend-only** environment variable. Set it **only** in the Railway backend service — **never** add it to Vercel or any `NEXT_PUBLIC_*` variable, and never hard-code or log it.
+> **🔒 Security Note on `TAURIC_API_KEY` & `FRED_API_KEY`**: Both are **backend-only** environment variables. Set them **only** in the Railway backend service — **never** add them to Vercel or any `NEXT_PUBLIC_*` variable, and never hard-code or log them.
 
 ### 2.4 Deploy IB Gateway Service
 

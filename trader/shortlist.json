@@ -1,0 +1,186 @@
+{
+  "name": "Profitable, growing NASDAQ swing candidates (no extreme P/E)",
+  "rules": [
+    {
+      "metric": "net_income_ttm",
+      "op": ">",
+      "value": 0
+    },
+    {
+      "metric": "revenue_growth_yoy",
+      "op": ">=",
+      "value": 10
+    },
+    {
+      "metric": "net_margin",
+      "op": ">=",
+      "value": 10
+    },
+    {
+      "metric": "pe",
+      "op": "<=",
+      "value": 45
+    }
+  ],
+  "rank": [
+    {
+      "metric": "revenue_growth_yoy",
+      "order": "desc",
+      "weight": 2
+    },
+    {
+      "metric": "net_margin",
+      "order": "desc",
+      "weight": 1
+    },
+    {
+      "metric": "pe",
+      "order": "asc",
+      "weight": 1
+    }
+  ],
+  "prices_as_of": "2026-12-09T22:25:39Z",
+  "passed": [
+    {
+      "ticker": "MU",
+      "name": "MICRON TECHNOLOGY INC",
+      "score": 1.0,
+      "why": [
+        "net_income_ttm 84969000000 > 0",
+        "revenue_growth_yoy 379.3 >= 10",
+        "net_margin 69.5 >= 10",
+        "pe 9.9 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "NVDA",
+      "name": "NVIDIA CORP",
+      "score": 0.875,
+      "why": [
+        "net_income_ttm 226256000000 > 0",
+        "revenue_growth_yoy 103.2 >= 10",
+        "net_margin 56.4 >= 10",
+        "pe 14.3 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "APP",
+      "name": "AppLovin Corp",
+      "score": 0.625,
+      "why": [
+        "net_income_ttm 5013309000 > 0",
+        "revenue_growth_yoy 55.5 >= 10",
+        "net_margin 65.9 >= 10",
+        "pe 29.4 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "AVGO",
+      "name": "Broadcom Inc.",
+      "score": 0.575,
+      "why": [
+        "net_income_ttm 38265000000 > 0",
+        "revenue_growth_yoy 85.5 >= 10",
+        "net_margin 44.2 >= 10",
+        "pe 40.4 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "LRCX",
+      "name": "LAM RESEARCH CORP",
+      "score": 0.475,
+      "why": [
+        "net_income_ttm 8449874000 > 0",
+        "revenue_growth_yoy 54.4 >= 10",
+        "net_margin 33.5 >= 10",
+        "pe 28.6 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "KLAC",
+      "name": "KLA CORP",
+      "score": 0.4,
+      "why": [
+        "net_income_ttm 5258319000 > 0",
+        "revenue_growth_yoy 28.9 >= 10",
+        "net_margin 37.4 >= 10",
+        "pe 36 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "META",
+      "name": "Meta Platforms, Inc.",
+      "score": 0.375,
+      "why": [
+        "net_income_ttm 75249000000 > 0",
+        "revenue_growth_yoy 26.1 >= 10",
+        "net_margin 15.3 >= 10",
+        "pe 22.2 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "FOXA",
+      "name": "Fox Corp",
+      "score": 0.35,
+      "why": [
+        "net_income_ttm 2075000000 > 0",
+        "revenue_growth_yoy 22.3 >= 10",
+        "net_margin 20.9 >= 10",
+        "pe 15 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "AMAT",
+      "name": "APPLIED MATERIALS INC",
+      "score": 0.325,
+      "why": [
+        "net_income_ttm 9267000000 > 0",
+        "revenue_growth_yoy 24.8 >= 10",
+        "net_margin 27.8 >= 10",
+        "pe 28.2 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "MSFT",
+      "name": "MICROSOFT CORP",
+      "score": 0.325,
+      "why": [
+        "net_income_ttm 142631000000 > 0",
+        "revenue_growth_yoy 18.8 >= 10",
+        "net_margin 39.7 >= 10",
+        "pe 23.9 <= 45"
+      ],
+      "skipped": []
+    },
+    {
+      "ticker": "AMZN",
+      "name": "AMAZON COM INC",
+      "score": 0.175,
+      "why": [
+        "net_income_ttm 134779000000 > 0",
+        "revenue_growth_yoy 12.1 >= 10",
+        "net_margin 10.2 >= 10",
+        "pe 20.8 <= 45"
+      ],
+      "skipped": []
+    }
+  ],
+  "failed": [
+    {
+      "ticker": "SHOP",
+      "why": [
+        "pe 93.4, needs <= 45"
+      ]
+    }
+  ],
+  "note": "A filter on reported numbers, not a recommendation."
+}

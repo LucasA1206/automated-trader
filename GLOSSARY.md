@@ -44,6 +44,14 @@ _Avoid_: live toggle, manual promote
 Configurable mapping from canonical asset-class slots (e.g. `EQ_US_LARGE`, `GOLD`, `TBILL`) to `US`, `ASX`, and `UCITS` exchange instruments, enabling the US$60k US-situs switch on rebalance days after IBKR tradability and market-data verification.
 _Avoid_: ticker list, symbol table
 
+**VirtualPaperAccount**:
+A DB-tracked `$50,000.00 USD` virtual sub-account assigned to a single paper `strategy_id` (`trader_skill_weekly` or `tauric_agents`), computing Net Liq, Cash, Open/Realised P&L, and Fees strictly from that strategy's `Trade` rows rather than the shared IBKR paper `NetLiquidation`.
+_Avoid_: ibkr_paper_balance, combined_paper_equity
+
+**TauricCreditLedger**:
+Persisted DB ledger tracking cumulative Tauric API data credits (3,000 cap) and AI token credits (7,000 cap) with a 90% hard circuit breaker for Strategy 2 (`tauric_agents`).
+_Avoid_: api_counter, token_log
+
 **DataView**:
 Read-only point-in-time market data interface (`bars <= as_of`) shared identically by backtest (`HarnessEngine`) and live/paper execution (`AutomatedExecutor`).
 _Avoid_: raw dataframe cache

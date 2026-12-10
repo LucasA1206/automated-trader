@@ -1,8 +1,6 @@
 {
   "6": "Batch OHLCV Downloader & Cache",
   "14": "Market Breadth & Sector Leadership",
-  "17": "API Alpha & System Logs Endpoints",
-  "19": "Backtest Engine & Historical Simulation",
   "23": "Trailing Breakeven Stop Tests",
   "44": "Next.js Environment Declarations",
   "46": "Strategy Package Metadata",

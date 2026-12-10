@@ -123,39 +123,7 @@ export default function PortfolioTab({
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [timeframe, setTimeframe] = useState<'1W' | '1M' | '3M' | '1Y' | 'All time'>('All time');
 
-  // Read-only systematic monitoring state (V2)
-  const [strategyStatus, setStrategyStatus] = useState<{
-    active_strategy: string;
-    trading_mode: string;
-    trader_enabled: boolean;
-    kill_switch_halted: boolean;
-    reconciliation_halted: boolean;
-    tier: number;
-    universe_domain: string;
-    slots_snapshot?: {
-      as_of: string;
-      hurdle: number;
-      hurdle_source: string;
-      slots: Array<{
-        slot: string;
-        symbol: string;
-        role: string;
-        close: number | null;
-        sma200: number | null;
-        above_sma200: boolean;
-        ret_6m: number | null;
-        ret_12m: number | null;
-        score: number | null;
-        passes: boolean;
-      }>;
-    } | null;
-    breaker: { level: number; hard_peak: number; rebased_peak: number; days_at_level: number; events: Array<Record<string, unknown>> };
-    promotion_gate: { passed: boolean; checks: Array<{ name: string; passed: boolean; detail: string }>; blockers: string[] };
-    rebalance_log: Array<{ as_of: string; executed_at: string; tier: number; domain: string; nlv_usd: number; breaker_level: number; orders: Array<Record<string, unknown>>; stops_placed: number }>;
-    latest_weights: Record<string, number>;
-  } | null>(null);
-  const [rebalanceBusy, setRebalanceBusy] = useState(false);
-  const [rebalanceMsg, setRebalanceMsg] = useState<string | null>(null);
+  const [killMsg, setKillMsg] = useState<string | null>(null);
 
   // Fetch live portfolio from IBKR
   const fetchPortfolio = useCallback(async () => {
@@ -199,24 +167,12 @@ export default function PortfolioTab({
     }
   }, [authFetch]);
 
-  // Fetch strategy & rebalance status
-  const fetchStrategyStatus = useCallback(async () => {
-    try {
-      const res = await authFetch('/api/strategy/status');
-      if (res.ok) {
-        const json = await res.json();
-        setStrategyStatus(json);
-      }
-    } catch {
-      // Fail silently
-    }
-  }, [authFetch]);
+
 
   useEffect(() => {
     fetchPortfolio();
     fetchPnlHistory();
     fetchFxRate();
-    fetchStrategyStatus();
 
     const interval = setInterval(fetchPortfolio, 30_000);
     const pnlInterval = setInterval(fetchPnlHistory, 60_000);
@@ -224,55 +180,21 @@ export default function PortfolioTab({
       clearInterval(interval);
       clearInterval(pnlInterval);
     };
-  }, [fetchPortfolio, fetchPnlHistory, fetchFxRate, fetchStrategyStatus]);
+  }, [fetchPortfolio, fetchPnlHistory, fetchFxRate]);
 
   const handleKillSwitch = async () => {
     if (!window.confirm('KILL SWITCH: Cancel all open orders, flatten all positions, and halt automated trading?')) return;
-    setRebalanceBusy(true);
-    setRebalanceMsg(null);
     try {
       const res = await authFetch('/api/kill-switch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'Dashboard kill switch triggered' }),
+        body: JSON.stringify({ reason: 'Live dashboard kill switch' }),
       });
       const json = await res.json();
-      setRebalanceMsg(res.ok ? `Kill switch activated: ${json.cancelled_orders ?? 0} orders cancelled, bot halted.` : `Kill switch error: ${json.detail || 'failed'}`);
-      await fetchStrategyStatus();
+      setKillMsg(res.ok ? `Kill switch activated (${json.cancelled_orders ?? 0} orders cancelled).` : `Error: ${json.detail || 'failed'}`);
       await fetchPortfolio();
     } catch {
-      setRebalanceMsg('Network error triggering kill switch');
-    } finally {
-      setRebalanceBusy(false);
-    }
-  };
-
-  const handleResetKillSwitch = async () => {
-    setRebalanceBusy(true);
-    setRebalanceMsg(null);
-    try {
-      const res = await authFetch('/api/kill-switch/reset', { method: 'POST' });
-      setRebalanceMsg(res.ok ? 'Halt cleared — automated trading re-enabled.' : 'Failed to clear halt');
-      await fetchStrategyStatus();
-    } catch {
-      setRebalanceMsg('Network error clearing halt');
-    } finally {
-      setRebalanceBusy(false);
-    }
-  };
-
-  const handleForcePaperTestRebalance = async () => {
-    setRebalanceBusy(true);
-    setRebalanceMsg(null);
-    try {
-      const res = await authFetch('/api/strategy/rebalance/force-test', { method: 'POST' });
-      const json = await res.json();
-      setRebalanceMsg(res.ok ? json.message || 'Forced paper test rebalance queued.' : `Failed: ${json.detail || 'error'}`);
-      await fetchStrategyStatus();
-    } catch {
-      setRebalanceMsg('Network error queuing test rebalance');
-    } finally {
-      setRebalanceBusy(false);
+      setKillMsg('Network error triggering kill switch');
     }
   };
 
@@ -545,145 +467,20 @@ export default function PortfolioTab({
         </div>
       </div>
 
-      {/* ── Automated Systematic Trader Monitor (Read-Only + Kill Switch) ── */}
-      <div className="theme-card" style={{ marginBottom: 24 }}>
-        <div className="table-header-flex" style={{ marginBottom: 12 }}>
-          <div>
-            <h3 className="table-title-bold">
-              Systematic Engine · {strategyStatus?.active_strategy ?? 'S06_gem_plus_gold'} ({tradingMode.toUpperCase()})
-            </h3>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
-              Fully automated · Tier {strategyStatus?.tier ?? 1} · Universe: {strategyStatus?.universe_domain ?? 'US'} · Breaker: L{strategyStatus?.breaker?.level ?? 0}
-              {strategyStatus?.reconciliation_halted ? ' · RECONCILIATION HALTED' : ''}
-              {strategyStatus?.kill_switch_halted ? ' · KILL SWITCH HALTED' : ''}
-            </div>
+      <div className="theme-card" style={{ marginBottom: 24, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h3 className="table-title-bold">Live Account Controls</h3>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+            Live IBKR account monitoring · Dual paper strategies run independently on the Paper Screen
           </div>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-            {tradingMode === 'paper' && (
-              <button
-                onClick={handleForcePaperTestRebalance}
-                disabled={rebalanceBusy}
-                className="btn-secondary"
-                style={{ padding: '6px 12px', fontSize: 12 }}
-              >
-                Force Paper Test Rebalance
-              </button>
-            )}
-            {(strategyStatus?.kill_switch_halted || strategyStatus?.reconciliation_halted) ? (
-              <button
-                onClick={handleResetKillSwitch}
-                disabled={rebalanceBusy}
-                className="btn-primary"
-                style={{ padding: '6px 14px', fontSize: 12 }}
-              >
-                Clear Halt &amp; Resume
-              </button>
-            ) : (
-              <button
-                onClick={handleKillSwitch}
-                disabled={rebalanceBusy}
-                style={{
-                  padding: '6px 14px',
-                  fontSize: 12,
-                  fontWeight: 700,
-                  borderRadius: 8,
-                  border: 'none',
-                  cursor: 'pointer',
-                  background: '#dc2626',
-                  color: '#ffffff',
-                }}
-              >
-                Kill Switch (Flatten &amp; Halt)
-              </button>
-            )}
-          </div>
+          {killMsg && <div style={{ fontSize: 12, color: '#10b981', marginTop: 6 }}>{killMsg}</div>}
         </div>
-
-        {rebalanceMsg && (
-          <div style={{ fontSize: 13, color: '#34d399', marginBottom: 10 }}>{rebalanceMsg}</div>
-        )}
-
-        {/* S06 Allocation & Latest Weights */}
-        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12, marginBottom: 12, paddingTop: 8, borderTop: '1px solid var(--border-color)' }}>
-          <span><strong>Allocation Rule:</strong> Top-2 Risk-On (50% each) + Safe-Haven (IEF &gt; 200d SMA else BIL)</span>
-          <span><strong>Latest Weights:</strong>{' '}
-            {strategyStatus?.latest_weights && Object.keys(strategyStatus.latest_weights).length > 0
-              ? Object.entries(strategyStatus.latest_weights).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(' · ')
-              : 'Pending first rebalance'}
-          </span>
-        </div>
-
-        {/* 7-Slot Trend & Momentum Table */}
-        {strategyStatus?.slots_snapshot?.slots && strategyStatus.slots_snapshot.slots.length > 0 && (
-          <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: 10, marginBottom: 12, overflowX: 'auto' }}>
-            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-              7-Slot Trend &amp; Momentum ({strategyStatus.slots_snapshot.as_of} · Cash Hurdle {(strategyStatus.slots_snapshot.hurdle * 100).toFixed(2)}% via {strategyStatus.slots_snapshot.hurdle_source})
-            </div>
-            <table className="data-table" style={{ width: '100%', fontSize: 12 }}>
-              <thead>
-                <tr>
-                  <th>Symbol</th>
-                  <th>Role</th>
-                  <th>Close</th>
-                  <th>200d SMA</th>
-                  <th>6m Ret</th>
-                  <th>12m Ret</th>
-                  <th>Score</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {strategyStatus.slots_snapshot.slots.map((s) => (
-                  <tr key={s.slot}>
-                    <td><strong>{s.symbol}</strong></td>
-                    <td>{s.role.replace(/_/g, ' ')}</td>
-                    <td>{s.close !== null ? `$${s.close.toFixed(2)}` : '—'}</td>
-                    <td>{s.sma200 !== null ? `$${s.sma200.toFixed(2)}` : '—'}</td>
-                    <td>{s.ret_6m !== null ? `${(s.ret_6m * 100).toFixed(1)}%` : '—'}</td>
-                    <td>{s.ret_12m !== null ? `${(s.ret_12m * 100).toFixed(1)}%` : '—'}</td>
-                    <td>{s.score !== null ? `${(s.score * 100).toFixed(1)}%` : '—'}</td>
-                    <td style={{ color: s.passes ? '#10b981' : '#94a3b8', fontWeight: 600 }}>
-                      {s.passes ? 'PASS' : 'FILTERED'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* Paper-to-Live Promotion Gate Checklist */}
-        {strategyStatus?.promotion_gate && (
-          <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: 10, marginBottom: 10 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-              Paper-to-Live Promotion Gate: {strategyStatus.promotion_gate.passed ? 'READY' : `BLOCKED (${strategyStatus.promotion_gate.blockers.length} remaining)`}
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 6, fontSize: 12 }}>
-              {strategyStatus.promotion_gate.checks.map((c) => (
-                <div key={c.name} style={{ padding: '6px 8px', borderRadius: 6, background: 'var(--bg-secondary)' }}>
-                  <span style={{ color: c.passed ? '#10b981' : '#f59e0b', fontWeight: 700, marginRight: 6 }}>
-                    {c.passed ? 'PASS' : 'WAIT'}
-                  </span>
-                  <span>{c.name.replace(/_/g, ' ')}</span>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>{c.detail}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Recent Automated Rebalance Log */}
-        {strategyStatus?.rebalance_log && strategyStatus.rebalance_log.length > 0 && (
-          <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: 10, fontSize: 12 }}>
-            <div style={{ fontWeight: 700, marginBottom: 6 }}>Recent Automated Rebalances</div>
-            {strategyStatus.rebalance_log.slice(0, 5).map((r) => (
-              <div key={r.executed_at} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: '1px solid var(--border-color)' }}>
-                <span>{r.as_of} · T{r.tier} ({r.domain}) · Breaker L{r.breaker_level}</span>
-                <span>NLV ${r.nlv_usd.toFixed(0)} · {r.orders.length} orders · {r.stops_placed} stops</span>
-              </div>
-            ))}
-          </div>
-        )}
+        <button
+          onClick={handleKillSwitch}
+          style={{ padding: '7px 14px', fontSize: 12, fontWeight: 700, borderRadius: 8, border: 'none', cursor: 'pointer', background: '#dc2626', color: '#fff' }}
+        >
+          Kill Switch (Flatten &amp; Halt)
+        </button>
       </div>
 
       {/* ── P&L Over Time Chart Card ────────────────────────────── */}
