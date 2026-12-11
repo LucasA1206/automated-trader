@@ -1071,6 +1071,37 @@ def trigger_paper_strategy_run(strategy_id: str, background_tasks: BackgroundTas
     raise HTTPException(status_code=400, detail=f"Unknown paper strategy_id: {strategy_id}")
 
 
+@app.post("/api/paper/strategy/{strategy_id}/reset", dependencies=[Depends(require_admin)])
+def reset_paper_strategy_to_50k(strategy_id: str, db: Session = Depends(get_db)):
+    """Archive prior paper trades for `strategy_id`, clear its snapshots & idempotency keys, reset to $50,000 USD."""
+    from models import StrategyAccountSnapshot
+    from strategy.paper_accounts import PAPER_STARTING_EQUITY_USD, PAPER_STRATEGIES, STRATEGY_TRADER_SKILL
+    from strategy.tauric_strategy import TAURIC_EXEC_KEYS_SETTING
+    from strategy.trader_skill_strategy import WEEKLY_EXEC_KEYS_SETTING
+
+    if strategy_id not in PAPER_STRATEGIES:
+        raise HTTPException(status_code=400, detail=f"Unknown paper strategy_id: {strategy_id}")
+
+    archived = (
+        db.query(Trade)
+        .filter(Trade.mode == "paper", Trade.strategy_id == strategy_id)
+        .update({"strategy_id": "legacy_archived"}, synchronize_session=False)
+    )
+    db.query(StrategyAccountSnapshot).filter(
+        StrategyAccountSnapshot.mode == "paper", StrategyAccountSnapshot.strategy_id == strategy_id
+    ).delete(synchronize_session=False)
+    key_to_clear = WEEKLY_EXEC_KEYS_SETTING if strategy_id == STRATEGY_TRADER_SKILL else TAURIC_EXEC_KEYS_SETTING
+    set_setting(db, key_to_clear, "[]")
+    db.add(SystemLog(
+        timestamp=datetime.now(timezone.utc),
+        level="INFO",
+        category="system",
+        message=f"Reset paper strategy '{strategy_id}' to base ${PAPER_STARTING_EQUITY_USD:,.2f} USD (archived {archived} trade(s)).",
+    ))
+    db.commit()
+    return {"status": "ok", "strategy_id": strategy_id, "archived_trades": archived, "net_liq_usd": PAPER_STARTING_EQUITY_USD}
+
+
 @app.post("/api/paper/liquidate-legacy-s06", dependencies=[Depends(require_admin)])
 def trigger_legacy_s06_paper_liquidation(db: Session = Depends(get_db)):
     """Sell any open IBKR paper positions left over from retired S06_gem_plus_gold."""

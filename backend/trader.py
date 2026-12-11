@@ -95,13 +95,10 @@ class IBKRClient:
             logger.info("IBKR keepalive thread started (interval=%ds).", interval)
             while not self._keepalive_stop.wait(timeout=interval):
                 try:
-                    if self.ib.isConnected():
-                        # reqAccountUpdates is a lightweight round-trip that
-                        # resets the gateway's idle timer without creating
-                        # persistent subscriptions.
-                        self.ib.client.reqAccountUpdates(True, "")
-                        logger.debug("IBKR keepalive ping sent.")
-                    else:
+                    conn = getattr(self.ib.client, "conn", None)
+                    transport = getattr(conn, "transport", None) if conn else None
+                    is_alive = self.ib.isConnected() and transport is not None and not transport.is_closing()
+                    if not is_alive:
                         logger.warning("IBKR keepalive: connection lost — attempting reconnect.")
                         self.connect()
                 except Exception as exc:

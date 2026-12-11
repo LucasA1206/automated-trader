@@ -296,6 +296,25 @@ def run_tauric_cycle(
     executed_keys: list[str] = _load_json(db, TAURIC_EXEC_KEYS_SETTING, [])
     symbols = list(watchlist or DEFAULT_WATCHLIST)
     orders = []
+    decisions_log = []
+
+    # Pre-populate missing live prices & ATR14 via data_layer so BUYs are never skipped when IBKR has 0 positions
+    resolved_prices: dict[str, float] = dict(live_prices or {})
+    resolved_atr: dict[str, float] = {}
+    missing_px = [s for s in symbols if not resolved_prices.get(s)]
+    if missing_px:
+        try:
+            from strategy.data_layer import fetch_ohlcv
+            from strategy.exit_engine import _compute_atr
+            for s in missing_px:
+                df = fetch_ohlcv(s, period="30d")
+                if df is not None and not df.empty:
+                    resolved_prices[s] = float(df["Close"].iloc[-1])
+                    a = _compute_atr(df, 14)
+                    if a:
+                        resolved_atr[s] = a
+        except Exception as exc:
+            logger.warning("[Tauric] Could not pre-fetch fallback quotes: %s", exc)
 
     for sym in symbols:
         # Re-check 90% breaker before every symbol
@@ -306,10 +325,14 @@ def run_tauric_cycle(
         thesis = tclient.get_thesis(db, sym)
         technicals = tclient.get_technicals(db, sym)
         decision = tclient.decide_trade(db, sym, thesis, technicals, currently_held=(sym in held_map))
-        if not decision or decision["action"] == "HOLD":
+        if not decision:
+            decisions_log.append(f"{sym}: NO_DECISION")
+            continue
+        decisions_log.append(f"{sym}: {decision['action']} (conf={decision['confidence']:.2f})")
+        if decision["action"] == "HOLD":
             continue
 
-        px = float((live_prices or {}).get(sym) or decision.get("price") or 0.0)
+        px = float(resolved_prices.get(sym) or decision.get("price") or 0.0)
         if decision["action"] == "SELL" and sym in held_map:
             ikey = f"{STRATEGY_TAURIC}:{sym}:{as_of.isoformat()}:SELL"
             if ikey in executed_keys:
@@ -344,7 +367,7 @@ def run_tauric_cycle(
             ikey = f"{STRATEGY_TAURIC}:{sym}:{as_of.isoformat()}:BUY"
             if ikey in executed_keys:
                 continue
-            atr14 = float(decision.get("atr14") or round(px * 0.025, 4))
+            atr14 = float(decision.get("atr14") or resolved_atr.get(sym) or round(px * 0.025, 4))
             stop = round(max(px * 0.85, px - 2.0 * atr14), 2)
             qty = int(math.floor(min(equity * MAX_POSITION_PCT, avail_cash) / px))
             if qty <= 0:
@@ -378,9 +401,14 @@ def run_tauric_cycle(
 
     _save_json(db, TAURIC_EXEC_KEYS_SETTING, executed_keys[-500:])
     final_usage = get_credit_usage(db)
-    entry = {"as_of": as_of.isoformat(), "equity_usd": equity, "orders": orders, "usage": final_usage}
+    entry = {"as_of": as_of.isoformat(), "equity_usd": equity, "decisions": decisions_log, "orders": orders, "usage": final_usage}
     hist = _load_json(db, TAURIC_RUN_LOG_SETTING, [])
     hist.append(entry)
     _save_json(db, TAURIC_RUN_LOG_SETTING, hist[-30:])
-    log_event(db, "buy", f"[tauric_agents] Cycle complete: {len(orders)} order(s), AI credits {final_usage['ai_credits_pct']}%.")
+    log_event(
+        db,
+        "buy",
+        f"[tauric_agents] Cycle complete: {len(orders)} order(s), AI credits {final_usage['ai_credits_pct']}%. "
+        f"Decisions: {', '.join(decisions_log)}",
+    )
     return {"status": "executed", **entry}

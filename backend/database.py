@@ -158,7 +158,7 @@ def init_db():
         ("alpha_pct", "FLOAT"),
         ("strategy_engine", "VARCHAR(30) DEFAULT 'momentum'"),
         ("breakeven_moved", "BOOLEAN DEFAULT FALSE"),
-        ("strategy_id", "VARCHAR(40) DEFAULT 'trader_skill_weekly'"),
+        ("strategy_id", "VARCHAR(40)"),
         ("take_profit_price", "FLOAT"),
         ("take_profit_2_price", "FLOAT"),
     ]
@@ -168,6 +168,31 @@ def init_db():
                 conn.execute(text(f"ALTER TABLE trades ADD COLUMN {col_name} {col_type}"))
         except Exception:
             pass
+
+    # One-time cleanup: archive pre-dual-paper legacy trades that were accidentally
+    # backfilled with strategy_id='trader_skill_weekly' so Strategy 1 starts cleanly at $50,000.
+    try:
+        with engine.begin() as conn:
+            chk = conn.execute(
+                text("SELECT value FROM settings WHERE key = 'strategy1_baseline_reset_v1'")
+            ).fetchone()
+            if not chk:
+                conn.execute(text(
+                    "UPDATE trades SET strategy_id = 'legacy_archived' "
+                    "WHERE mode = 'paper' AND strategy_id = 'trader_skill_weekly'"
+                ))
+                conn.execute(text(
+                    "DELETE FROM strategy_account_snapshots "
+                    "WHERE mode = 'paper' AND strategy_id = 'trader_skill_weekly'"
+                ))
+                conn.execute(text(
+                    "DELETE FROM settings WHERE key = 'trader_skill_executed_keys_json'"
+                ))
+                conn.execute(text(
+                    "INSERT INTO settings (key, value) VALUES ('strategy1_baseline_reset_v1', 'done')"
+                ))
+    except Exception:
+        pass
 
     for tbl, col_name, col_type in [
         ("pending_exit_intents", "strategy_id", "VARCHAR(40)"),

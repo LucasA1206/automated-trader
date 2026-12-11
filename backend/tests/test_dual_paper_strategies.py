@@ -179,7 +179,7 @@ def test_exit_monitor_four_caveat_fixes(db):
     db.add(t_ma)
     db.commit()
     next_open_sig = ExitSignal("full_exit", "ma_trend_break", "next_open", shares_to_sell=8, details="below SMA20")
-    today = date(2026, 12, 10)
+    today = now.date()
     r_day1 = run_exit_monitor_cycle(db, client, {"META": 295.0}, market_open=True, now_date=today, eval_fn=lambda *a: next_open_sig)
     assert any(a["ticker"] == "META" and a["action"] == "queued_next_open" for a in r_day1)
     assert db.query(PendingExitIntent).filter(PendingExitIntent.ticker == "META", PendingExitIntent.scheduled_for_next_open == True).count() == 1

@@ -54,7 +54,7 @@ class Trade(Base):
     sector = Column(String(50), nullable=True)
 
     # Strategy attribution (dual paper testing: 'trader_skill_weekly' | 'tauric_agents')
-    strategy_id = Column(String(40), default="trader_skill_weekly", nullable=True, index=True)
+    strategy_id = Column(String(40), nullable=True, index=True)
     # Strategy engine: 'momentum' (default) | 'mean_reversion'
     strategy_engine = Column(String(30), default="momentum", nullable=True)
     # Take-profit targets (Target 1 / Target 2)

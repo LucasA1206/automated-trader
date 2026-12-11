@@ -115,12 +115,72 @@ def _run_skill_script(rel_path: str, args: list[str], timeout: int = 25) -> str:
         return f"[script error {rel_path}: {type(exc).__name__}]"
 
 
-def collect_trader_skill_context() -> dict[str, str]:
-    """Run lightweight read-only trader-skill scripts to ground the weekly LLM scan."""
-    return {
-        "trader-alerts-clock": _run_skill_script("trader-alerts/alerts.py", ["--clock"]),
-        "trader-pelosi-recent": _run_skill_script("trader-pelosi/ptr.py", ["--days", "45"]),
+NASDAQ_LIQUID_POOL = [
+    "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "COST",
+    "NFLX", "AMD", "QCOM", "ADBE", "INTU", "AMAT", "LRCX", "KLAC",
+]
+
+
+def _build_nasdaq_market_snapshot(equity_usd: float, excluded: set[str]) -> tuple[str, list[str]]:
+    """Fetch live daily OHLCV via yfinance/data_layer for liquid NASDAQ candidates and compute ATR14/SMA50/swing low."""
+    from strategy.data_layer import fetch_ohlcv
+    from strategy.exit_engine import _compute_atr
+
+    lines = ["ticker | close | sma50 | >sma50 | atr14 | swing_low_10d | ret_6m | ret_12m | suggested_stop | tp1_1.5R | tp2_2R | max_sh_1pct_risk"]
+    passing_syms: list[str] = []
+    max_loss = equity_usd * MAX_LOSS_PER_TRADE_PCT
+    max_pos = equity_usd * MAX_POSITION_PCT
+
+    for sym in NASDAQ_LIQUID_POOL:
+        if sym in excluded or sym in BLOCKED_BASE:
+            continue
+        try:
+            df = fetch_ohlcv(sym, period="1y")
+            if df is None or len(df) < 60:
+                continue
+            closes = df["Close"]
+            px = float(closes.iloc[-1])
+            avg_vol = float(df["Volume"].iloc[-20:].mean()) if "Volume" in df.columns else 1_000_000.0
+            if px < 5.0 or avg_vol < 500_000:
+                continue
+            sma50 = float(closes.iloc[-50:].mean())
+            atr14 = _compute_atr(df, 14) or round(px * 0.025, 4)
+            swing_low = float(df["Low"].iloc[-10:].min())
+            r6 = (px / float(closes.iloc[-min(126, len(closes) - 1)]) - 1.0) * 100.0
+            r12 = (px / float(closes.iloc[0]) - 1.0) * 100.0
+            stop = round(max(px - 2.0 * atr14, swing_low * 0.995), 2)
+            if stop >= px or stop <= 0:
+                stop = round(px - 2.0 * atr14, 2)
+            risk = max(0.01, px - stop)
+            tp1 = round(px + 1.5 * risk, 2)
+            tp2 = round(px + 2.0 * risk, 2)
+            sh = min(int(max_loss // risk), int(max_pos // px))
+            above = px > sma50
+            if above and sh > 0:
+                passing_syms.append(sym)
+            lines.append(
+                f"{sym} | {px:.2f} | {sma50:.2f} | {above} | {atr14:.2f} | {swing_low:.2f} | "
+                f"{r6:+.1f}% | {r12:+.1f}% | {stop:.2f} | {tp1:.2f} | {tp2:.2f} | {sh}"
+            )
+        except Exception:
+            continue
+    return "\n".join(lines), passing_syms
+
+
+def collect_trader_skill_context(equity_usd: float = 50_000.0, excluded: Optional[set[str]] = None) -> dict[str, str]:
+    """Run vendored trader-skill scripts (correct subcommands) + live NASDAQ technical snapshot."""
+    market_table, passing = _build_nasdaq_market_snapshot(equity_usd, excluded or set())
+    top_syms = passing[:8]
+    ctx = {
+        "trader-alerts-clock": _run_skill_script("trader-alerts/alerts.py", ["clock"]),
+        "nasdaq-live-market-data": market_table,
+        "trader-pelosi-index": _run_skill_script("trader-pelosi/ptr.py", ["index"], timeout=20),
+        "trader-copycat-berkshire": _run_skill_script("trader-copycat/edgar13f.py", ["diff", "Berkshire Hathaway"], timeout=20),
     }
+    if top_syms:
+        ctx["trader-news-72h"] = _run_skill_script("trader-news/news.py", ["--tickers", *top_syms, "--hours", "72", "--no-sec"], timeout=25)
+        ctx["trader-analyst-xbrl"] = _run_skill_script("trader-analyst/facts.py", [*top_syms[:5], "--no-filings"], timeout=25)
+    return ctx
 
 
 def call_gemini_weekly_scan(prompt: str, model_name: str = "gemini-2.5-flash") -> str:
@@ -299,10 +359,19 @@ def run_weekly_scan_and_execute(
     as_of = as_of or datetime.now(timezone.utc).date()
     acct = compute_virtual_account(db, STRATEGY_TRADER_SKILL)
     held = [p["ticker"] for p in acct["positions"]]
-    ctx = (skill_ctx_fn or collect_trader_skill_context)()
+    if skill_ctx_fn is not None:
+        ctx = skill_ctx_fn()
+    else:
+        ctx = collect_trader_skill_context(equity_usd=acct["net_liq_usd"], excluded=set(held))
     prompt = build_weekly_scan_prompt(acct["net_liq_usd"], held, skill_outputs=ctx)
     raw = (llm_fn or call_gemini_weekly_scan)(prompt)
     tickets = parse_scan_tickets(raw)
+    log_event(
+        db,
+        "scan",
+        f"[trader_skill_weekly] Gemini scan returned {len(tickets)} valid READY/PASS ticket(s) "
+        f"(raw response {len(raw or '')} chars).",
+    )
     return execute_weekly_tickets(db, client, tickets, as_of=as_of)
 
 

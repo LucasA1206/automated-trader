@@ -145,6 +145,22 @@ export default function PaperPortfolioTab({ authFetch }: { authFetch: AuthFetchF
     }
   };
 
+  const handleResetStrategy = async (sid: PaperStrategyId) => {
+    if (!window.confirm(`Reset ${sid} virtual portfolio back to $50,000.00 USD (archives its prior paper trades)?`)) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await authFetch(`/api/paper/strategy/${sid}/reset`, { method: 'POST' });
+      const json = await res.json();
+      setMsg(res.ok ? `Reset ${sid} to $50,000.00 USD (archived ${json.archived_trades ?? 0} trade(s)).` : `Reset failed: ${json.detail || 'error'}`);
+      await fetchPaper();
+    } catch {
+      setMsg('Network error resetting strategy.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleKillSwitch = async () => {
     if (!window.confirm('KILL SWITCH: Cancel all open orders, flatten all positions, and halt automated trading?')) return;
     setBusy(true);
@@ -270,14 +286,24 @@ export default function PaperPortfolioTab({ authFetch }: { authFetch: AuthFetchF
                 <h3 className="table-title-bold">{strat.display_name}</h3>
                 <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>{strat.schedule}</div>
               </div>
-              <button
-                onClick={() => handleRunStrategy(strat.strategy_id)}
-                disabled={busy}
-                className="btn-primary"
-                style={{ padding: '6px 14px', fontSize: 12 }}
-              >
-                {busy ? 'Working…' : 'Run Strategy Now'}
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  onClick={() => handleResetStrategy(strat.strategy_id)}
+                  disabled={busy}
+                  className="btn-secondary"
+                  style={{ padding: '6px 12px', fontSize: 12 }}
+                >
+                  Reset to $50k
+                </button>
+                <button
+                  onClick={() => handleRunStrategy(strat.strategy_id)}
+                  disabled={busy}
+                  className="btn-primary"
+                  style={{ padding: '6px 14px', fontSize: 12 }}
+                >
+                  {busy ? 'Working…' : 'Run Strategy Now'}
+                </button>
+              </div>
             </div>
 
             <div className="hero-pnl-metrics-row">
