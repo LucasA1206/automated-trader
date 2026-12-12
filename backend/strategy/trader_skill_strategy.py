@@ -92,11 +92,11 @@ MY SETUP
 - Current holdings: {holdings_str}.
 
 RULES
-- Screen: positive TTM net income, YoY revenue growth > 0%, margins not collapsing (>-300bps), price > 50d SMA.
-- Stop-loss: tighter of (entry - 2 * ATR14) or recent 10d swing low; size so shares * (entry - stop) <= ${max_loss:,.2f}.
-- Take-profit 1: 1.5R; Take-profit 2: >= 2.0R (skip if R:R < 2:1).
+- Primary selection: pick the top 3-5 NASDAQ stocks from `nasdaq-live-market-data` where `>sma50` is True, 6m/12m momentum is positive, `max_sh_1pct_risk > 0`, and no disqualifying news/earnings catalyst appears in `trader-news-72h`.
+- Use `trader-analyst-xbrl`, `trader-copycat-berkshire`, and `trader-pelosi-index` as supporting filters/boosters when present; if any optional script output is unavailable, still select the strongest verified candidates from `nasdaq-live-market-data` and note the unverified source in `thesis`.
+- Use the exact `close`, `suggested_stop`, `tp1_1.5R`, `tp2_2R`, `atr14`, and `max_sh_1pct_risk` from `nasdaq-live-market-data` (do not invent prices).
 - Output a valid ```json``` block containing {{"tickets": [{{ "ticker": "...", "thesis": "...", "entry_price": 0.0, "shares": 0, "stop_price": 0.0, "take_profit_1": 0.0, "take_profit_2": 0.0, "atr14": 0.0, "risk_check": "PASS", "ticket_status": "READY", "next_earnings_date": "YYYY-MM-DD or null" }}]}} followed by the summary markdown table.
-- Never fabricate missing data; if no candidates pass, return {{"tickets": []}}.{context_block}
+- Return {{"tickets": []}} ONLY if zero candidates in `nasdaq-live-market-data` have `>sma50 == True` and positive momentum.{context_block}
 """
 
 
@@ -121,8 +121,10 @@ NASDAQ_LIQUID_POOL = [
 ]
 
 
-def _build_nasdaq_market_snapshot(equity_usd: float, excluded: set[str]) -> tuple[str, list[str]]:
-    """Fetch live daily OHLCV via yfinance/data_layer for liquid NASDAQ candidates and compute ATR14/SMA50/swing low."""
+def _build_nasdaq_market_snapshot(
+    equity_usd: float, excluded: set[str], ibkr_client=None
+) -> tuple[str, list[str]]:
+    """Fetch live daily OHLCV (IBKR primary to avoid yfinance 429s, yfinance fallback) and compute ATR14/SMA50/swing low."""
     from strategy.data_layer import fetch_ohlcv
     from strategy.exit_engine import _compute_atr
 
@@ -130,18 +132,23 @@ def _build_nasdaq_market_snapshot(equity_usd: float, excluded: set[str]) -> tupl
     passing_syms: list[str] = []
     max_loss = equity_usd * MAX_LOSS_PER_TRADE_PCT
     max_pos = equity_usd * MAX_POSITION_PCT
+    ib_connected = bool(ibkr_client and getattr(ibkr_client, "ib", None) and ibkr_client.ib.isConnected())
 
     for sym in NASDAQ_LIQUID_POOL:
         if sym in excluded or sym in BLOCKED_BASE:
             continue
         try:
-            df = fetch_ohlcv(sym, period="1y")
+            df = None
+            if ib_connected:
+                df = ibkr_client.get_historical_daily_bars(sym, lookback_days=260)
+            if df is None or len(df) < 60:
+                df = fetch_ohlcv(sym, period="1y")
             if df is None or len(df) < 60:
                 continue
             closes = df["Close"]
             px = float(closes.iloc[-1])
             avg_vol = float(df["Volume"].iloc[-20:].mean()) if "Volume" in df.columns else 1_000_000.0
-            if px < 5.0 or avg_vol < 500_000:
+            if px < 5.0 or (avg_vol > 0 and avg_vol < 500_000):
                 continue
             sma50 = float(closes.iloc[-50:].mean())
             atr14 = _compute_atr(df, 14) or round(px * 0.025, 4)
@@ -167,19 +174,30 @@ def _build_nasdaq_market_snapshot(equity_usd: float, excluded: set[str]) -> tupl
     return "\n".join(lines), passing_syms
 
 
-def collect_trader_skill_context(equity_usd: float = 50_000.0, excluded: Optional[set[str]] = None) -> dict[str, str]:
-    """Run vendored trader-skill scripts (correct subcommands) + live NASDAQ technical snapshot."""
-    market_table, passing = _build_nasdaq_market_snapshot(equity_usd, excluded or set())
+SEC_UA = "BlitzTrader research@blitz-trader.com"
+
+
+def collect_trader_skill_context(
+    equity_usd: float = 50_000.0, excluded: Optional[set[str]] = None, ibkr_client=None
+) -> dict[str, str]:
+    """Run vendored trader-skill scripts (correct subcommands + SEC UA) + live IBKR NASDAQ snapshot."""
+    market_table, passing = _build_nasdaq_market_snapshot(equity_usd, excluded or set(), ibkr_client=ibkr_client)
     top_syms = passing[:8]
     ctx = {
         "trader-alerts-clock": _run_skill_script("trader-alerts/alerts.py", ["clock"]),
         "nasdaq-live-market-data": market_table,
         "trader-pelosi-index": _run_skill_script("trader-pelosi/ptr.py", ["index"], timeout=20),
-        "trader-copycat-berkshire": _run_skill_script("trader-copycat/edgar13f.py", ["diff", "Berkshire Hathaway"], timeout=20),
+        "trader-copycat-berkshire": _run_skill_script(
+            "trader-copycat/edgar13f.py", ["diff", "Berkshire Hathaway", "--user-agent", SEC_UA], timeout=20
+        ),
     }
     if top_syms:
-        ctx["trader-news-72h"] = _run_skill_script("trader-news/news.py", ["--tickers", *top_syms, "--hours", "72", "--no-sec"], timeout=25)
-        ctx["trader-analyst-xbrl"] = _run_skill_script("trader-analyst/facts.py", [*top_syms[:5], "--no-filings"], timeout=25)
+        ctx["trader-news-72h"] = _run_skill_script(
+            "trader-news/news.py", ["--tickers", *top_syms, "--hours", "72", "--no-sec"], timeout=25
+        )
+        ctx["trader-analyst-xbrl"] = _run_skill_script(
+            "trader-analyst/facts.py", [*top_syms[:5], "--no-filings", "--user-agent", SEC_UA], timeout=25
+        )
     return ctx
 
 
@@ -362,15 +380,16 @@ def run_weekly_scan_and_execute(
     if skill_ctx_fn is not None:
         ctx = skill_ctx_fn()
     else:
-        ctx = collect_trader_skill_context(equity_usd=acct["net_liq_usd"], excluded=set(held))
+        ctx = collect_trader_skill_context(equity_usd=acct["net_liq_usd"], excluded=set(held), ibkr_client=client)
     prompt = build_weekly_scan_prompt(acct["net_liq_usd"], held, skill_outputs=ctx)
     raw = (llm_fn or call_gemini_weekly_scan)(prompt)
     tickets = parse_scan_tickets(raw)
+    snippet = (raw or "").replace("\n", " ")[:220]
     log_event(
         db,
         "scan",
         f"[trader_skill_weekly] Gemini scan returned {len(tickets)} valid READY/PASS ticket(s) "
-        f"(raw response {len(raw or '')} chars).",
+        f"(raw {len(raw or '')} chars{': ' + snippet if not tickets else ''}).",
     )
     return execute_weekly_tickets(db, client, tickets, as_of=as_of)
 

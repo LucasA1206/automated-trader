@@ -185,13 +185,24 @@ class TauricClient:
             return body
         return None
 
-    def decide_trade(self, db: Session, symbol: str, thesis: Optional[dict], technicals: Optional[dict], currently_held: bool) -> Optional[dict]:
+    def decide_trade(
+        self,
+        db: Session,
+        symbol: str,
+        thesis: Optional[dict],
+        technicals: Optional[dict],
+        currently_held: bool,
+        local_tech: Optional[dict] = None,
+    ) -> Optional[dict]:
         """Run a concise Tauric TradingAgents synthesis call (`model='tauric'`, max_tokens=280)."""
         prompt = (
-            f"Analyze {symbol} as a multi-agent trading committee (fundamentals, technicals, risk). "
-            f"Currently held: {currently_held}. "
-            f"Thesis: {json.dumps(thesis or {})[:1200]}. "
-            f"Technicals: {json.dumps(technicals or {})[:800]}. "
+            f"You are an active swing-trading committee (fundamentals, technicals, risk) managing a $50k paper portfolio. "
+            f"Evaluate {symbol}. Currently held: {currently_held}. "
+            f"Live IBKR technicals: {json.dumps(local_tech or {})}. "
+            f"Tauric thesis: {json.dumps(thesis or {})[:1200]}. "
+            f"Tauric technicals: {json.dumps(technicals or {})[:800]}. "
+            "Decision rule: Output BUY (confidence 0.65-0.95) if trend/momentum (price > sma50 or positive 20d/60d trend) "
+            "and thesis are constructive; SELL if held and trend/thesis deteriorated; HOLD only if clearly mixed or bearish while flat. "
             "Respond ONLY with valid JSON: "
             '{"action":"BUY|SELL|HOLD","confidence":0.0,"atr14":0.0,"price":0.0,"reasoning":"<=2 sentences"}'
         )
@@ -298,23 +309,36 @@ def run_tauric_cycle(
     orders = []
     decisions_log = []
 
-    # Pre-populate missing live prices & ATR14 via data_layer so BUYs are never skipped when IBKR has 0 positions
+    # Pre-populate live prices, SMA50, 20d/60d return, and ATR14 (IBKR primary to avoid yfinance 429s)
     resolved_prices: dict[str, float] = dict(live_prices or {})
     resolved_atr: dict[str, float] = {}
-    missing_px = [s for s in symbols if not resolved_prices.get(s)]
-    if missing_px:
-        try:
-            from strategy.data_layer import fetch_ohlcv
-            from strategy.exit_engine import _compute_atr
-            for s in missing_px:
-                df = fetch_ohlcv(s, period="30d")
-                if df is not None and not df.empty:
-                    resolved_prices[s] = float(df["Close"].iloc[-1])
-                    a = _compute_atr(df, 14)
-                    if a:
-                        resolved_atr[s] = a
-        except Exception as exc:
-            logger.warning("[Tauric] Could not pre-fetch fallback quotes: %s", exc)
+    local_tech_map: dict[str, dict] = {}
+    ib_connected = bool(ibkr_client and getattr(ibkr_client, "ib", None) and ibkr_client.ib.isConnected())
+    from strategy.data_layer import fetch_ohlcv
+    from strategy.exit_engine import _compute_atr
+    for s in symbols:
+        df = None
+        if ib_connected:
+            try:
+                df = ibkr_client.get_historical_daily_bars(s, lookback_days=120)
+            except Exception:
+                df = None
+        if df is None and not resolved_prices.get(s):
+            try:
+                df = fetch_ohlcv(s, period="3mo")
+            except Exception:
+                df = None
+        if df is not None and len(df) >= 20:
+            closes = df["Close"]
+            px_s = float(closes.iloc[-1])
+            resolved_prices.setdefault(s, px_s)
+            a = _compute_atr(df, 14)
+            if a:
+                resolved_atr[s] = a
+            sma50 = float(closes.iloc[-50:].mean()) if len(closes) >= 50 else float(closes.mean())
+            r20 = round((px_s / float(closes.iloc[-20]) - 1.0) * 100.0, 2)
+            r60 = round((px_s / float(closes.iloc[-min(60, len(closes) - 1)]) - 1.0) * 100.0, 2)
+            local_tech_map[s] = {"close": round(px_s, 2), "sma50": round(sma50, 2), "above_sma50": px_s > sma50, "ret_20d_pct": r20, "ret_60d_pct": r60, "atr14": round(a or 0.0, 2)}
 
     for sym in symbols:
         # Re-check 90% breaker before every symbol
@@ -324,11 +348,13 @@ def run_tauric_cycle(
 
         thesis = tclient.get_thesis(db, sym)
         technicals = tclient.get_technicals(db, sym)
-        decision = tclient.decide_trade(db, sym, thesis, technicals, currently_held=(sym in held_map))
+        decision = tclient.decide_trade(
+            db, sym, thesis, technicals, currently_held=(sym in held_map), local_tech=local_tech_map.get(sym)
+        )
         if not decision:
             decisions_log.append(f"{sym}: NO_DECISION")
             continue
-        decisions_log.append(f"{sym}: {decision['action']} (conf={decision['confidence']:.2f})")
+        decisions_log.append(f"{sym}: {decision['action']} (conf={decision['confidence']:.2f} — {decision['reasoning'][:70]})")
         if decision["action"] == "HOLD":
             continue
 

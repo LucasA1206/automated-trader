@@ -110,8 +110,18 @@ def liquidate_legacy_s06_paper_positions(db=None) -> dict:
                     client.cancel_all_orders_for_ticker(sym)
                     res = client.place_sell_order(sym, sh)
                     closed.append({"ticker": sym, "shares": sh, "result": res})
-            log_event(db, "sell", f"Legacy S06 paper liquidation complete: {len(closed)} position(s) closed.")
-            return {"status": "ok", "closed": closed}
+            # Also cancel any orphaned GTC orders (e.g., old BIL OCA sell LMT/STP) for non-active tickers
+            cancelled_orphans = 0
+            for o in (client.get_open_orders() or []):
+                osym = o.get("ticker")
+                if osym and osym not in active_new:
+                    cancelled_orphans += int(client.cancel_all_orders_for_ticker(osym) or 0)
+            log_event(
+                db,
+                "sell",
+                f"Legacy S06 paper liquidation complete: {len(closed)} position(s) closed, {cancelled_orphans} orphan order(s) cancelled.",
+            )
+            return {"status": "ok", "closed": closed, "cancelled_orphan_orders": cancelled_orphans}
         finally:
             client.disconnect()
     finally:
